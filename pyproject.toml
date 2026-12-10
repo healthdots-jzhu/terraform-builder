@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Interactive CLI wizard that generates production-ready Terraform scripts and GitHub Actions workflows for AWS infrastructure."
 readme = "README.md"
 requires-python = ">=3.10"
-license = {text = "MIT"}
+license = {text = "Apache License 2.0"}
 
 dependencies = [
     "click>=8.1",

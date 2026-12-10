@@ -36,7 +36,8 @@ def _ask_project() -> dict:
     project_name = inquirer.text(
         message="Project name (lowercase, hyphens allowed):",
         default="myproject",
-        validate=lambda _, v: validate_project_name(v) or "Must be lowercase alphanumeric with hyphens (3-50 chars)",
+        validate=validate_project_name,
+        invalid_message="Must be lowercase alphanumeric with hyphens (3-50 chars)",
     ).execute()
 
     aws_region = inquirer.select(
@@ -52,7 +53,8 @@ def _ask_project() -> dict:
             {"name": "beta", "value": "beta", "enabled": True},
             {"name": "prod", "value": "prod", "enabled": True},
         ],
-        validate=lambda result: len(result) >= 1 or "Select at least one environment",
+        validate=lambda result: len(result) >= 1,
+        invalid_message="Select at least one environment",
     ).execute()
 
     default_env = inquirer.select(
@@ -179,27 +181,33 @@ def _ask_networking() -> VpcConfig:
 
     vpc_cidr = inquirer.text(
         message="VPC CIDR:", default="10.0.0.0/16",
-        validate=lambda _, v: validate_cidr(v) or "Invalid CIDR",
+        validate=validate_cidr,
+        invalid_message="Invalid CIDR",
     ).execute()
     pub1 = inquirer.text(
         message="Public subnet 1a CIDR:", default="10.0.0.0/20",
-        validate=lambda _, v: validate_cidr(v) or "Invalid CIDR",
+        validate=validate_cidr,
+        invalid_message="Invalid CIDR",
     ).execute()
     pub2 = inquirer.text(
         message="Public subnet 1b CIDR:", default="10.0.16.0/24",
-        validate=lambda _, v: validate_cidr(v) or "Invalid CIDR",
+        validate=validate_cidr,
+        invalid_message="Invalid CIDR",
     ).execute()
     priv = inquirer.text(
         message="Private subnet CIDR:", default="10.0.128.0/20",
-        validate=lambda _, v: validate_cidr(v) or "Invalid CIDR",
+        validate=validate_cidr,
+        invalid_message="Invalid CIDR",
     ).execute()
     priv2a = inquirer.text(
         message="Private 2a CIDR:", default="10.0.144.0/20",
-        validate=lambda _, v: validate_cidr(v) or "Invalid CIDR",
+        validate=validate_cidr,
+        invalid_message="Invalid CIDR",
     ).execute()
     priv2b = inquirer.text(
         message="Private 2b CIDR:", default="10.0.160.0/20",
-        validate=lambda _, v: validate_cidr(v) or "Invalid CIDR",
+        validate=validate_cidr,
+        invalid_message="Invalid CIDR",
     ).execute()
 
     return VpcConfig(
@@ -259,7 +267,8 @@ def _ask_ecs() -> EcsConfig:
         desired_count=int(inquirer.text(message="Desired task count:", default="1").execute()),
         container_port=int(inquirer.text(
             message="Container port:", default="80",
-            validate=lambda _, v: validate_port(v) or "Invalid port",
+            validate=validate_port,
+            invalid_message="Invalid port",
         ).execute()),
         health_check_path=inquirer.text(message="Health check path:", default="/api/v1/health").execute(),
     )

@@ -19,6 +19,10 @@ Interactive Python CLI wizard that generates production-ready **Terraform script
   - [Sub-Configurations](#sub-configurations)
   - [Dependency Resolution](#dependency-resolution)
 - [Generated Output Structure](#generated-output-structure)
+- [Deployment Topologies](#deployment-topologies)
+  - [Standalone](#standalone)
+  - [Shared Base Layer](#shared-base-layer)
+  - [Service on Shared Layer](#service-on-shared-layer)
 - [Template Reference](#template-reference)
   - [Terraform Templates](#terraform-templates)
   - [Workflow Templates](#workflow-templates)
@@ -384,6 +388,48 @@ output/
 ├── docker-compose.yml                              # if ECS enabled
 └── README.md
 ```
+
+---
+
+## Deployment Topologies
+
+`deployment_topology` (default `standalone`) decides what shape of Terraform gets generated. It's a model field, not yet a wizard question — set it in a YAML config and run `terraform-builder generate -c config.yaml`. Full working examples: [`examples/shared-base-layer.yaml`](examples/shared-base-layer.yaml) and [`examples/service-on-shared-layer.yaml`](examples/service-on-shared-layer.yaml).
+
+### Standalone
+
+The original, unchanged behavior: this project creates its own VPC, its own RDS PostgreSQL instance, its own KMS key, and (if `include_ecs`) its own ECS/ALB. Nothing is shared with any other project. Good for a single service that doesn't need to coordinate with siblings.
+
+### Shared Base Layer
+
+```yaml
+project_name: platform-infrastructure
+aws_region: ca-central-1
+deployment_topology: shared_base_layer
+aurora:
+  instance_class: db.t4g.medium
+  instance_count: 2
+```
+
+Generates the account-wide resources that multiple services share: a VPC, an Aurora PostgreSQL **cluster** (not a single RDS instance — see [`AuroraConfig`](#sub-configurations)), a shared S3 bucket (prefix-per-service, not bucket-per-service), a KMS key, and the GitHub Actions OIDC identity provider (real resource this time — AWS allows exactly one of these per account, so this is meant to be applied once, by a human, not by a service's own CI). Every per-service toggle (ECS, ALB, Route53, …) is forced off — this topology never runs application compute. Apply it from its own `terraform/` directory with its own remote state (`backend.tf`'s S3 bucket/key), and treat its outputs (`vpc_id`, `aurora_cluster_endpoint`, `oidc_provider_arn`, etc.) as the contract every service depends on.
+
+### Service on Shared Layer
+
+```yaml
+project_name: billing-service
+aws_region: ca-central-1
+deployment_topology: service_on_shared_layer
+backend_framework: dotnet
+shared_state:
+  bucket: platform-infrastructure-tfstate
+  key: shared-base-layer/terraform.tfstate
+service_db_name: billing
+```
+
+A per-service project that reads the shared layer's outputs via a `terraform_remote_state` data source instead of creating its own VPC, Aurora cluster, KMS key or OIDC provider (`include_vpc`/`include_rds`/`include_kms` are forced off; `shared_state.bucket` and `service_db_name` are required — the model raises a `ValueError` immediately if either is missing, rather than failing later at `terraform plan`). It still creates everything that's genuinely this service's own: its ECS service and ALB, its IAM roles, its own Secrets Manager entry (`service_db_name` becomes this service's logical database inside the shared cluster), its own CloudWatch log group, and an `aws_security_group_rule` narrowing the shared Aurora security group to allow ingress specifically from this service's own ECS tasks (in addition to the base layer's broader subnet-CIDR rule).
+
+**Known gap:** this topology generates the service's own database *credentials*, but does not run `CREATE DATABASE`/`CREATE ROLE` against the shared cluster — that cluster lives in private subnets, and GitHub-hosted runners (the default — see `ci_aws_oidc`) have no path to it. The application's own startup/migration step, which runs inside the VPC as an ECS task, is the intended place for that one-time bootstrap, using the generated service credentials plus the shared layer's `aurora_master_secret_arn` output. Automating this (e.g. a one-time ECS task, or a self-hosted runner with VPC access) is a reasonable follow-up, not yet built.
+
+`ci_aws_oidc`'s `existing_oidc_provider_arn` variable is now optional on every topology: leave it empty and it looks the account's OIDC provider up by its well-known URL instead of requiring the ARN to be passed in by hand.
 
 ---
 

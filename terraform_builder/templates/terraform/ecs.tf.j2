@@ -137,7 +137,7 @@ resource "aws_iam_role_policy" "ecs_task_permissions" {
       {
         Effect   = "Allow"
         Action   = ["kms:Decrypt", "kms:GenerateDataKey"]
-        Resource = aws_kms_key.main.arn
+        Resource = local.kms_key_arn
       },
 {% endif %}
 {% if config.include_dynamodb_cache %}
@@ -161,7 +161,7 @@ resource "aws_iam_role_policy" "ecs_task_permissions" {
 {% if config.include_alb %}
 resource "aws_security_group" "alb" {
   name_prefix = "${local.name_prefix}-alb-"
-  vpc_id      = aws_vpc.main.id
+  vpc_id      = local.vpc_id
   description = "Application Load Balancer"
 
   ingress {
@@ -193,7 +193,7 @@ resource "aws_security_group" "alb" {
 
 resource "aws_security_group" "ecs_tasks" {
   name_prefix = "${local.name_prefix}-ecs-tasks-"
-  vpc_id      = aws_vpc.main.id
+  vpc_id      = local.vpc_id
   description = "ECS tasks"
 
 {% if config.include_alb %}
@@ -216,12 +216,78 @@ resource "aws_security_group" "ecs_tasks" {
   tags = { Name = "${local.name_prefix}-ecs-tasks-sg" }
 }
 
+{% if config.deployment_topology == 'service_on_shared_layer' %}
+# Least-privilege reinforcement: in addition to the shared Aurora security
+# group's subnet-wide CIDR rule (applied once, by the base layer), each
+# service also grants ingress specifically from its own ECS task security
+# group. Neither rule alone is removed — the CIDR rule keeps new services
+# working before they've applied this; this rule is the tighter, service-
+# scoped one.
+resource "aws_security_group_rule" "aurora_from_this_service" {
+  type                     = "ingress"
+  from_port                = 5432
+  to_port                  = 5432
+  protocol                 = "tcp"
+  security_group_id        = local.aurora_security_group_id
+  source_security_group_id = aws_security_group.ecs_tasks.id
+  description              = "PostgreSQL from ${local.name_prefix} ECS tasks"
+}
+
+# ═══════════════════════════════════════════════════════════════════════
+# This service's database — a logical database inside the shared cluster
+# ═══════════════════════════════════════════════════════════════════════
+# Terraform does not reach into the shared Aurora cluster to run
+# `CREATE DATABASE`/`CREATE ROLE` here: the cluster sits in private subnets,
+# and this stack's CI runs on GitHub-hosted runners with no path to it (see
+# CLAUDE.md's "Shared base layer" section on the hosted-runner decision).
+# What this *does* do is generate and store this service's own credentials;
+# the application's own startup/migration step (which runs inside the VPC,
+# as an ECS task) is responsible for creating its database/schema the first
+# time it connects, using these credentials plus the shared cluster's master
+# secret (aurora_master_secret_arn, from the base layer's outputs) for that
+# one-time bootstrap. This is a known manual/scripted step, not yet
+# automated — see the generated README's TODOs.
+resource "random_password" "service_db" {
+  length  = 32
+  special = false
+}
+
+resource "aws_secretsmanager_secret" "service_db" {
+  name_prefix = "${var.project_name}-${var.environment}-db-"
+  kms_key_id  = local.kms_key_arn
+
+  tags = { Name = "${local.name_prefix}-db-secret" }
+}
+
+resource "aws_secretsmanager_secret_version" "service_db" {
+  secret_id = aws_secretsmanager_secret.service_db.id
+  secret_string = jsonencode({
+    username = "${replace(var.project_name, "-", "_")}_app"
+    password = random_password.service_db.result
+    host     = local.aurora_cluster_endpoint
+    port     = local.aurora_cluster_port
+    dbname   = var.service_db_name
+  })
+}
+{% endif %}
+
 # --- Task Definition ---
 locals {
   container_image = "${aws_ecr_repository.app.repository_url}:latest"
 
   container_secrets = [
+{% if config.deployment_topology == 'service_on_shared_layer' %}
+    {
+      name      = "ConnectionStrings__Postgres"
+      valueFrom = aws_secretsmanager_secret.service_db.arn
+    },
 {% if config.include_secrets_manager %}
+    {
+      name      = "GitHubModels__ApiToken"
+      valueFrom = data.aws_secretsmanager_secret.github_token.arn
+    },
+{% endif %}
+{% elif config.include_secrets_manager %}
     {
       name      = "ConnectionStrings__Postgres"
       valueFrom = data.aws_secretsmanager_secret.postgres.arn
@@ -235,9 +301,11 @@ locals {
 }
 
 {% if config.include_secrets_manager %}
+{% if config.deployment_topology != 'service_on_shared_layer' %}
 data "aws_secretsmanager_secret" "postgres" {
   name = "${var.project_name}-${var.environment}-postgres-connection"
 }
+{% endif %}
 
 data "aws_secretsmanager_secret" "github_token" {
   name = "${var.project_name}-${var.environment}-github-models-token"
@@ -295,7 +363,7 @@ resource "aws_ecs_service" "app" {
   launch_type     = "FARGATE"
 
   network_configuration {
-    subnets          = [aws_subnet.public.id, aws_subnet.public_2b.id]
+    subnets          = local.public_subnet_ids
     security_groups  = [aws_security_group.ecs_tasks.id]
     assign_public_ip = true
   }
@@ -387,7 +455,7 @@ resource "aws_lb" "main" {
   internal           = false
   load_balancer_type = "application"
   security_groups    = [aws_security_group.alb.id]
-  subnets            = [aws_subnet.public.id, aws_subnet.public_2b.id]
+  subnets            = local.public_subnet_ids
 
   access_logs {
     bucket  = aws_s3_bucket.alb_logs.id
@@ -402,7 +470,7 @@ resource "aws_lb_target_group" "app" {
   name_prefix = "pf-"
   port        = {{ config.ecs.container_port }}
   protocol    = "HTTP"
-  vpc_id      = aws_vpc.main.id
+  vpc_id      = local.vpc_id
   target_type = "ip"
 
   health_check {
@@ -531,9 +599,15 @@ output "alb_dns_name" {
 }
 {% endif %}
 
-{% if config.include_secrets_manager %}
+{% if config.include_secrets_manager and config.deployment_topology != 'service_on_shared_layer' %}
 output "postgres_connection_secret_arn" {
   value = data.aws_secretsmanager_secret.postgres.arn
+}
+{% endif %}
+
+{% if config.deployment_topology == 'service_on_shared_layer' %}
+output "service_db_secret_arn" {
+  value = aws_secretsmanager_secret.service_db.arn
 }
 {% endif %}
 {% endif %}

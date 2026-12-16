@@ -6,10 +6,16 @@ terraform {
       source  = "hashicorp/aws"
       version = "~> 5.0"
     }
-{% if config.include_ssm %}
+{% if config.include_ssm or config.deployment_topology == 'shared_base_layer' %}
     random = {
       source  = "hashicorp/random"
       version = "~> 3.0"
+    }
+{% endif %}
+{% if config.deployment_topology == 'shared_base_layer' %}
+    tls = {
+      source  = "hashicorp/tls"
+      version = "~> 4.0"
     }
 {% endif %}
   }
@@ -29,9 +35,41 @@ locals {
   name_prefix = "${var.project_name}-${var.environment}"
 }
 
+{% if config.deployment_topology == 'service_on_shared_layer' %}
+# ═══════════════════════════════════════════════════════════════════════
+# Shared base layer — remote state
+# ═══════════════════════════════════════════════════════════════════════
+# This project does not create its own VPC, Aurora cluster, KMS key or GitHub
+# OIDC provider. It reads them from the shared base layer's state instead —
+# see docs/shared-base-layer.md (or the platform-infrastructure repo's own
+# README) for what that layer contains and how it's applied.
+data "terraform_remote_state" "shared" {
+  backend = "s3"
+  config = {
+    bucket = var.shared_state_bucket
+    key    = var.shared_state_key
+    region = var.shared_state_region != "" ? var.shared_state_region : var.aws_region
+  }
+}
+
+locals {
+  vpc_id                   = data.terraform_remote_state.shared.outputs.vpc_id
+  public_subnet_ids        = data.terraform_remote_state.shared.outputs.public_subnet_ids
+  private_subnet_ids       = data.terraform_remote_state.shared.outputs.private_subnet_ids
+  kms_key_arn              = data.terraform_remote_state.shared.outputs.kms_key_arn
+  oidc_provider_arn        = data.terraform_remote_state.shared.outputs.oidc_provider_arn
+  shared_bucket_name       = data.terraform_remote_state.shared.outputs.shared_bucket_name
+  aurora_cluster_endpoint  = data.terraform_remote_state.shared.outputs.aurora_cluster_endpoint
+  aurora_cluster_port      = data.terraform_remote_state.shared.outputs.aurora_cluster_port
+  aurora_master_secret_arn = data.terraform_remote_state.shared.outputs.aurora_master_secret_arn
+  aurora_security_group_id = data.terraform_remote_state.shared.outputs.aurora_security_group_id
+}
+{% endif %}
+
 # ═══════════════════════════════════════════════════════════════════════
 # VPC & Networking
 # ═══════════════════════════════════════════════════════════════════════
+{% if config.deployment_topology != 'service_on_shared_layer' %}
 resource "aws_vpc" "main" {
   cidr_block           = var.vpc_cidr
   enable_dns_support   = true
@@ -109,13 +147,20 @@ resource "aws_route_table_association" "public_2b" {
   route_table_id = aws_route_table.public.id
 }
 
+locals {
+  vpc_id             = aws_vpc.main.id
+  public_subnet_ids  = [aws_subnet.public.id, aws_subnet.public_2b.id]
+  private_subnet_ids = [aws_subnet.private_2a.id, aws_subnet.private_2b.id]
+}
+{% endif %}
+
 # ═══════════════════════════════════════════════════════════════════════
 # Security Groups
 # ═══════════════════════════════════════════════════════════════════════
 {% if config.include_ec2_bastion %}
 resource "aws_security_group" "ec2" {
   name_prefix = "${local.name_prefix}-ec2-"
-  vpc_id      = aws_vpc.main.id
+  vpc_id      = local.vpc_id
   description = "EC2 bastion host"
 
   egress {
@@ -132,7 +177,7 @@ resource "aws_security_group" "ec2" {
 {% if config.include_rds %}
 resource "aws_security_group" "rds" {
   name_prefix = "${local.name_prefix}-rds-"
-  vpc_id      = aws_vpc.main.id
+  vpc_id      = local.vpc_id
   description = "RDS PostgreSQL"
 
 {% if config.include_ec2_bastion %}
@@ -205,7 +250,7 @@ resource "aws_iam_instance_profile" "ec2_profile" {
 resource "aws_instance" "bastion" {
   ami                    = data.aws_ami.amazon_linux.id
   instance_type          = var.rds_ssm_ec2_instance_type
-  subnet_id              = aws_subnet.public.id
+  subnet_id              = local.public_subnet_ids[0]
   vpc_security_group_ids = [aws_security_group.ec2.id]
   iam_instance_profile   = aws_iam_instance_profile.ec2_profile.name
   monitoring             = true
@@ -239,6 +284,156 @@ resource "aws_kms_alias" "main" {
   name          = "alias/${local.name_prefix}"
   target_key_id = aws_kms_key.main.key_id
 }
+
+locals {
+  kms_key_arn = aws_kms_key.main.arn
+}
+{% endif %}
+
+{% if config.deployment_topology == 'shared_base_layer' %}
+# ═══════════════════════════════════════════════════════════════════════
+# GitHub OIDC provider (account-wide — exactly one per account)
+# ═══════════════════════════════════════════════════════════════════════
+# AWS allows only one `token.actions.githubusercontent.com` provider per
+# account. This resource is meant to be applied exactly once, by the shared
+# base layer. If one already exists (created by hand in the console before
+# this was adopted), either `terraform import` it into this resource address
+# or remove this block and read the existing provider's ARN with a
+# `data "aws_iam_openid_connect_provider"` lookup instead.
+data "tls_certificate" "github_actions" {
+  url = "https://token.actions.githubusercontent.com"
+}
+
+resource "aws_iam_openid_connect_provider" "github_actions" {
+  url             = "https://token.actions.githubusercontent.com"
+  client_id_list  = ["sts.amazonaws.com"]
+  thumbprint_list = [data.tls_certificate.github_actions.certificates[0].sha1_fingerprint]
+
+  tags = { Name = "${var.project_name}-github-actions-oidc" }
+
+  lifecycle { prevent_destroy = true }
+}
+
+locals {
+  oidc_provider_arn = aws_iam_openid_connect_provider.github_actions.arn
+}
+
+# ═══════════════════════════════════════════════════════════════════════
+# Shared S3 bucket (prefix-per-service, not a bucket-per-service)
+# ═══════════════════════════════════════════════════════════════════════
+resource "aws_s3_bucket" "shared" {
+  bucket = var.shared_bucket_name != "" ? var.shared_bucket_name : "${var.project_name}-shared"
+
+  tags = { Name = "${local.name_prefix}-shared-bucket" }
+
+  lifecycle { prevent_destroy = true }
+}
+
+resource "aws_s3_bucket_versioning" "shared" {
+  bucket = aws_s3_bucket.shared.id
+  versioning_configuration { status = "Enabled" }
+}
+
+resource "aws_s3_bucket_server_side_encryption_configuration" "shared" {
+  bucket = aws_s3_bucket.shared.id
+  rule {
+    apply_server_side_encryption_by_default {
+      sse_algorithm     = "aws:kms"
+      kms_master_key_id = local.kms_key_arn
+    }
+  }
+}
+
+resource "aws_s3_bucket_public_access_block" "shared" {
+  bucket                  = aws_s3_bucket.shared.id
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+locals {
+  shared_bucket_name = aws_s3_bucket.shared.id
+}
+
+# ═══════════════════════════════════════════════════════════════════════
+# Aurora PostgreSQL cluster (shared by every service on this base layer)
+# ═══════════════════════════════════════════════════════════════════════
+# Each service gets its own logical database/schema and its own credentials
+# inside this cluster (see the per-service Terraform's service_db.tf) rather
+# than its own RDS instance. The cluster's security group is CIDR-based below
+# because, at the time this layer is applied, no service's own security group
+# exists yet to reference — a service MAY additionally tighten this with its
+# own `aws_security_group_rule` referencing `aurora_security_group_id`.
+resource "aws_db_subnet_group" "aurora" {
+  name_prefix = "${local.name_prefix}-aurora-"
+  subnet_ids  = local.private_subnet_ids
+
+  tags = { Name = "${local.name_prefix}-aurora-subnet-group" }
+
+  lifecycle { prevent_destroy = true }
+}
+
+resource "aws_security_group" "aurora" {
+  name_prefix = "${local.name_prefix}-aurora-"
+  vpc_id      = local.vpc_id
+  description = "Shared Aurora PostgreSQL cluster"
+
+  ingress {
+    from_port   = 5432
+    to_port     = 5432
+    protocol    = "tcp"
+    cidr_blocks = [var.private_2a_cidr, var.private_2b_cidr]
+    description = "PostgreSQL from this account's private subnets"
+  }
+
+  egress {
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  tags = { Name = "${local.name_prefix}-aurora-sg" }
+}
+
+resource "aws_rds_cluster" "shared" {
+  cluster_identifier           = "${local.name_prefix}-aurora"
+  engine                       = "aurora-postgresql"
+  engine_version               = var.aurora_engine_version
+  database_name                = var.aurora_database_name
+  master_username              = var.aurora_username
+  manage_master_user_password  = true
+  db_subnet_group_name         = aws_db_subnet_group.aurora.name
+  vpc_security_group_ids       = [aws_security_group.aurora.id]
+  storage_encrypted            = true
+  kms_key_id                   = local.kms_key_arn
+  backup_retention_period      = var.aurora_backup_retention_period
+  deletion_protection          = var.aurora_deletion_protection
+  skip_final_snapshot          = !var.aurora_deletion_protection
+
+  tags = { Name = "${local.name_prefix}-aurora-cluster" }
+
+  lifecycle { prevent_destroy = true }
+}
+
+resource "aws_rds_cluster_instance" "shared" {
+  count              = var.aurora_instance_count
+  identifier_prefix  = "${local.name_prefix}-aurora-"
+  cluster_identifier = aws_rds_cluster.shared.id
+  instance_class     = var.aurora_instance_class
+  engine             = aws_rds_cluster.shared.engine
+  engine_version     = aws_rds_cluster.shared.engine_version
+
+  tags = { Name = "${local.name_prefix}-aurora-${count.index}" }
+}
+
+locals {
+  aurora_cluster_endpoint  = aws_rds_cluster.shared.endpoint
+  aurora_cluster_port      = aws_rds_cluster.shared.port
+  aurora_master_secret_arn = aws_rds_cluster.shared.master_user_secret[0].secret_arn
+  aurora_security_group_id = aws_security_group.aurora.id
+}
 {% endif %}
 
 {% if config.include_rds %}
@@ -258,7 +453,7 @@ resource "aws_db_parameter_group" "postgres" {
 
 resource "aws_db_subnet_group" "postgres" {
   name_prefix = "${local.name_prefix}-"
-  subnet_ids  = [aws_subnet.private_2a.id, aws_subnet.private_2b.id]
+  subnet_ids  = local.private_subnet_ids
 
   tags = { Name = "${local.name_prefix}-db-subnet-group" }
 
@@ -305,8 +500,8 @@ resource "random_password" "hashids_salt" {
 resource "aws_ssm_parameter" "hashids_salt" {
   name        = "/${var.environment}/${var.project_name}/hashids/salt"
   type        = "SecureString"
-{% if config.include_kms %}
-  key_id      = aws_kms_key.main.arn
+{% if config.include_kms or config.deployment_topology == 'service_on_shared_layer' %}
+  key_id      = local.kms_key_arn
 {% endif %}
   value       = random_password.hashids_salt.result
   description = "Hashids salt for ${local.name_prefix}"

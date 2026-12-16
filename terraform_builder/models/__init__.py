@@ -66,6 +66,61 @@ class SchedulerConfig(BaseModel):
     start_cron: str = "cron(0 14 ? * MON-FRI *)"
 
 
+class DeploymentTopology(str, Enum):
+    """How this project's Terraform relates to a shared base layer.
+
+    STANDALONE: unchanged pre-existing behavior — this project creates its own
+        VPC, RDS instance, KMS key, etc. Nothing is shared with any other project.
+    SHARED_BASE_LAYER: this project *is* the shared layer — the account-wide
+        network, Aurora cluster, shared bucket, KMS key and GitHub OIDC provider
+        that multiple SERVICE_ON_SHARED_LAYER projects will reference. Applied
+        once per account/environment, by nobody's CI pipeline but a human's.
+    SERVICE_ON_SHARED_LAYER: a per-service project that reads the shared layer's
+        outputs via `terraform_remote_state` instead of creating its own network,
+        database cluster, encryption key or OIDC provider. It still creates its
+        own ECS service, ALB, IAM role, secrets and log group.
+    """
+
+    STANDALONE = "standalone"
+    SHARED_BASE_LAYER = "shared_base_layer"
+    SERVICE_ON_SHARED_LAYER = "service_on_shared_layer"
+
+
+class AuroraConfig(BaseModel):
+    """Aurora PostgreSQL cluster settings — only rendered when
+    deployment_topology == shared_base_layer. Replaces the single-instance
+    RdsConfig for the shared layer, since a shared cluster that multiple
+    services connect to is a materially different shape (cluster + N
+    instances, not one instance)."""
+
+    engine_version: str = "16.4"
+    instance_class: str = "db.t4g.medium"
+    instance_count: int = 2
+    database_name: str = "shared"
+    username: str = "postgres"
+    backup_retention_period: int = 7
+    deletion_protection: bool = True
+
+
+class SharedLayerConfig(BaseModel):
+    """Settings specific to generating the shared base layer itself
+    (deployment_topology == shared_base_layer)."""
+
+    shared_bucket_name: str = ""  # defaults to "{project_name}-shared" when empty
+
+
+class SharedStateConfig(BaseModel):
+    """Where a service-mode project finds the shared base layer's Terraform
+    state (deployment_topology == service_on_shared_layer). This is themselves
+    just backend.tf-style S3 coordinates, re-used as a `terraform_remote_state`
+    data source rather than a `terraform { backend }` block, since a service
+    needs to *read* the shared layer's outputs, not store its own state there."""
+
+    bucket: str = ""
+    key: str = "shared-base-layer/terraform.tfstate"
+    region: str = ""  # defaults to aws_region when empty
+
+
 class ProjectConfig(BaseModel):
     """Root configuration model capturing all wizard responses."""
 
@@ -110,12 +165,61 @@ class ProjectConfig(BaseModel):
     ec2: Ec2Config = Field(default_factory=Ec2Config)
     scheduler: SchedulerConfig = Field(default_factory=SchedulerConfig)
 
+    # --- Shared base layer topology (see DeploymentTopology docstring) ---
+    deployment_topology: DeploymentTopology = DeploymentTopology.STANDALONE
+    aurora: AuroraConfig = Field(default_factory=AuroraConfig)
+    shared_layer: SharedLayerConfig = Field(default_factory=SharedLayerConfig)
+    shared_state: SharedStateConfig = Field(default_factory=SharedStateConfig)
+    service_db_name: str = ""  # logical database/schema in the shared Aurora cluster
+    # (service_on_shared_layer only)
+
     # Output
     output_dir: str = "."
 
     @model_validator(mode="after")
     def resolve_dependencies(self) -> "ProjectConfig":
         """Auto-enable services implied by other selections."""
+        if self.deployment_topology == DeploymentTopology.SHARED_BASE_LAYER:
+            # The shared layer only produces network + Aurora + bucket + KMS +
+            # OIDC provider. It never runs application compute, so every
+            # per-service toggle is forced off regardless of what was passed in.
+            self.include_vpc = True
+            self.include_rds = False  # Aurora is modeled separately — see AuroraConfig
+            self.include_kms = True
+            self.include_secrets_manager = True  # holds the Aurora master secret
+            self.include_ecs = False
+            self.include_alb = False
+            self.include_ecr = False
+            self.include_route53 = False
+            self.include_cognito = False
+            self.include_dynamodb_cache = False
+            self.include_scheduler = False
+            self.include_ec2_bastion = False
+            self.include_s3_frontend = False
+            self.include_cloudfront = False
+            self.include_frontend = False
+            self.include_ssm = False
+        elif self.deployment_topology == DeploymentTopology.SERVICE_ON_SHARED_LAYER:
+            # Networking, the database cluster, the encryption key and the OIDC
+            # provider all come from the shared base layer's remote state —
+            # this stack never creates its own.
+            if not self.shared_state.bucket:
+                raise ValueError(
+                    "shared_state.bucket is required when "
+                    "deployment_topology=service_on_shared_layer — it is the S3 "
+                    "bucket holding the shared base layer's Terraform state."
+                )
+            if not self.service_db_name:
+                raise ValueError(
+                    "service_db_name is required when "
+                    "deployment_topology=service_on_shared_layer — it is this "
+                    "service's logical database/schema name inside the shared "
+                    "Aurora cluster."
+                )
+            self.include_vpc = False
+            self.include_rds = False
+            self.include_kms = False
+
         if self.include_ecs:
             self.include_ecr = True
             self.include_alb = True

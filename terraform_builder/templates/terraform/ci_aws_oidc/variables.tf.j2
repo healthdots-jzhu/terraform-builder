@@ -45,11 +45,7 @@ variable "project_name" {
 }
 
 variable "existing_oidc_provider_arn" {
-  description = "ARN of a pre-created OIDC provider for GitHub Actions"
+  description = "ARN of a pre-created OIDC provider for GitHub Actions. Leave empty to look it up by its well-known URL (https://token.actions.githubusercontent.com) — works once any project in the account has created it, including the shared_base_layer topology."
   type        = string
   default     = ""
-  validation {
-    condition     = length(var.existing_oidc_provider_arn) > 0
-    error_message = "existing_oidc_provider_arn must be provided."
-  }
 }

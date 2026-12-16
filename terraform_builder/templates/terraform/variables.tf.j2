@@ -121,3 +121,75 @@ variable "rds_multi_az" {
   default = {{ config.rds.multi_az | lower }}
 }
 {% endif %}
+
+{% if config.deployment_topology == 'shared_base_layer' %}
+# --- Shared Aurora cluster ---
+variable "aurora_engine_version" {
+  type    = string
+  default = "{{ config.aurora.engine_version }}"
+}
+
+variable "aurora_instance_class" {
+  type    = string
+  default = "{{ config.aurora.instance_class }}"
+}
+
+variable "aurora_instance_count" {
+  type    = number
+  default = {{ config.aurora.instance_count }}
+}
+
+variable "aurora_database_name" {
+  type    = string
+  default = "{{ config.aurora.database_name }}"
+}
+
+variable "aurora_username" {
+  type      = string
+  default   = "{{ config.aurora.username }}"
+  sensitive = true
+}
+
+variable "aurora_backup_retention_period" {
+  type    = number
+  default = {{ config.aurora.backup_retention_period }}
+}
+
+variable "aurora_deletion_protection" {
+  type    = bool
+  default = {{ config.aurora.deletion_protection | lower }}
+}
+
+# --- Shared S3 bucket ---
+variable "shared_bucket_name" {
+  description = "Defaults to \"{project_name}-shared\" when left empty"
+  type        = string
+  default     = "{{ config.shared_layer.shared_bucket_name }}"
+}
+{% endif %}
+
+{% if config.deployment_topology == 'service_on_shared_layer' %}
+# --- Shared base layer remote state ---
+variable "shared_state_bucket" {
+  description = "S3 bucket holding the shared base layer's Terraform state"
+  type        = string
+  default     = "{{ config.shared_state.bucket }}"
+}
+
+variable "shared_state_key" {
+  type    = string
+  default = "{{ config.shared_state.key }}"
+}
+
+variable "shared_state_region" {
+  description = "Defaults to aws_region when left empty"
+  type        = string
+  default     = "{{ config.shared_state.region }}"
+}
+
+# --- This service's logical database inside the shared Aurora cluster ---
+variable "service_db_name" {
+  type    = string
+  default = "{{ config.service_db_name }}"
+}
+{% endif %}

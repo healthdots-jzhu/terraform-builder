@@ -1,0 +1,76 @@
+project_name: platform-infrastructure
+aws_region: ca-central-1
+environments:
+- staging
+- beta
+- prod
+default_environment: beta
+backend_framework: dotnet
+backend_app_path: APIs/App
+path_base_pattern: /{project}-{env}/api
+include_frontend: false
+frontend_framework: null
+frontend_path: frontend
+include_vpc: true
+include_rds: false
+include_ecs: false
+include_alb: false
+include_route53: false
+include_ecr: false
+include_s3_frontend: false
+include_cloudfront: false
+include_kms: true
+include_secrets_manager: true
+include_ssm: false
+include_cognito: false
+include_dynamodb_cache: false
+include_scheduler: false
+include_ec2_bastion: false
+vpc:
+  vpc_cidr: 10.0.0.0/16
+  public_subnet_cidr: 10.0.0.0/20
+  public_2b_cidr: 10.0.16.0/24
+  private_subnet_cidr: 10.0.128.0/20
+  private_2a_cidr: 10.0.144.0/20
+  private_2b_cidr: 10.0.160.0/20
+rds:
+  instance_class: db.t4g.micro
+  allocated_storage: 20
+  postgres_version: '16'
+  database_name: appdb
+  username: postgres
+  storage_type: gp2
+  skip_final_snapshot: true
+  backup_retention_period: 7
+  multi_az: false
+ecs:
+  task_cpu: '256'
+  task_memory: '512'
+  desired_count: 1
+  container_port: 80
+  health_check_path: /api/v1/health
+dns:
+  route53_zone_name: ''
+  api_subdomain: api
+ec2:
+  instance_type: t4g.micro
+scheduler:
+  stop_cron: cron(0 5 * * ? *)
+  start_cron: cron(0 14 ? * MON-FRI *)
+deployment_topology: shared_base_layer
+aurora:
+  engine_version: '16.4'
+  instance_class: db.t4g.medium
+  instance_count: 2
+  database_name: shared
+  username: postgres
+  backup_retention_period: 7
+  deletion_protection: true
+shared_layer:
+  shared_bucket_name: ''
+shared_state:
+  bucket: ''
+  key: shared-base-layer/terraform.tfstate
+  region: ''
+service_db_name: ''
+output_dir: .

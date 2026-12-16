@@ -57,6 +57,15 @@ terraform-builder generate -c terraform-builder.yaml
 ## AWS Services (15 toggleable)
 VPC (always on), RDS PostgreSQL, ECS Fargate, ALB, ECR, Route53, KMS, Secrets Manager, SSM Parameter Store, Cognito, DynamoDB Cache, Lambda Scheduler, EC2 Bastion, S3 Frontend, CloudFront.
 
+## Deployment Topologies (`deployment_topology`, default `standalone`)
+- `standalone`: unchanged pre-existing behavior — own VPC, own RDS instance, own KMS key.
+- `shared_base_layer`: generates the account-wide shared stack instead of a per-service stack — VPC, Aurora **cluster** (`AuroraConfig`, not `RdsConfig`), shared S3 bucket, KMS key, and the real GitHub OIDC provider (one per account — applied once, by a human). Every per-service toggle (ECS/ALB/Route53/...) is forced off in `resolve_dependencies()`.
+- `service_on_shared_layer`: per-service project that reads the shared layer's outputs via `data.terraform_remote_state.shared` instead of creating its own VPC/Aurora/KMS/OIDC provider (`include_vpc`/`include_rds`/`include_kms` forced off). Requires `shared_state.bucket` and `service_db_name` — `resolve_dependencies()` raises `ValueError` if either is missing. Still creates its own ECS/ALB/IAM role/log group, plus a `service_db` Secrets Manager entry and an `aws_security_group_rule` tightening the shared Aurora SG to this service's own ECS tasks.
+- Set via YAML config + `generate -c`, not yet wired into the interactive wizard (`wizard/runner.py`) — a reasonable next step, not done here to keep this change scoped.
+- Known gap: `service_on_shared_layer` does not run `CREATE DATABASE`/`CREATE ROLE` against the shared cluster (no network path from GitHub-hosted runners into private subnets) — that's the application's own migration step's job. See README's "Deployment Topologies" section.
+- `ci_aws_oidc/main.tf.j2`'s `existing_oidc_provider_arn` is now optional on every topology — empty falls back to `data "aws_iam_openid_connect_provider"` looked up by URL.
+- When touching `main.tf.j2`/`ecs.tf.j2`: topology-conditional resources rely on three `locals` blocks defining `vpc_id`/`public_subnet_ids`/`private_subnet_ids`, `kms_key_arn`, and (service_on_shared_layer only) the `aurora_*`/`oidc_provider_arn`/`shared_bucket_name` locals — exactly one branch per topology defines each one, so downstream code can reference `local.*` uniformly regardless of topology. Don't reintroduce a direct `aws_vpc.main.id`/`aws_subnet.*.id`/`aws_kms_key.main.arn` reference outside the block that creates that resource.
+
 ## High-Risk Areas
 - Circular imports: `generator.engine` ↔ generator modules — use `generator.base` for shared code.
 - Template attribute mismatches: `StrictUndefined` catches at render time.

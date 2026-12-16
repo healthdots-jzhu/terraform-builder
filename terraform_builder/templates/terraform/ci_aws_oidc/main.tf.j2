@@ -2,9 +2,15 @@ provider "aws" {
   region = var.aws_region
 }
 
-# The OIDC provider resource is intentionally commented out:
-# It should be created manually in the target AWS account before running
-# this one-time provisioning workflow.
+# The OIDC provider resource is intentionally not created here:
+# AWS allows only one `token.actions.githubusercontent.com` provider per
+# account, and (for a project on the shared_base_layer topology) the base
+# layer already creates it — see main.tf.j2's "GitHub OIDC provider" block.
+# For a standalone project with no shared base layer, create it once by hand
+# (or with the commented-out resource below) and pass its ARN as
+# existing_oidc_provider_arn; leaving that variable empty falls back to
+# looking the provider up by its well-known URL, which works as long as some
+# project already created it.
 /*
 resource "aws_iam_openid_connect_provider" "github" {
   url             = "https://token.actions.githubusercontent.com"
@@ -13,9 +19,15 @@ resource "aws_iam_openid_connect_provider" "github" {
 }
 */
 
+data "aws_iam_openid_connect_provider" "github" {
+  count = var.existing_oidc_provider_arn == "" ? 1 : 0
+  url   = "https://token.actions.githubusercontent.com"
+}
+
 locals {
   computed_role_name    = var.role_name != "" ? var.role_name : "${var.github_repository}-github-actions-oidc-ci-role"
   computed_project_name = var.project_name != "" ? var.project_name : var.github_repository
+  oidc_provider_arn      = var.existing_oidc_provider_arn != "" ? var.existing_oidc_provider_arn : data.aws_iam_openid_connect_provider.github[0].arn
 }
 
 # IAM role assumable by GitHub Actions via OIDC
@@ -24,7 +36,7 @@ data "aws_iam_policy_document" "assume_role_policy" {
     effect = "Allow"
     principals {
       type        = "Federated"
-      identifiers = [var.existing_oidc_provider_arn]
+      identifiers = [local.oidc_provider_arn]
     }
 
     condition {

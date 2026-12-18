@@ -6,7 +6,7 @@ terraform {
       source  = "hashicorp/aws"
       version = "~> 5.0"
     }
-{% if config.include_ssm or config.deployment_topology == 'shared_base_layer' %}
+{% if config.include_ssm or config.deployment_topology in ('shared_base_layer', 'service_on_shared_layer') %}
     random = {
       source  = "hashicorp/random"
       version = "~> 3.0"

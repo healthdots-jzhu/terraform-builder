@@ -140,3 +140,27 @@ def test_shared_layer_service_gets_a_usable_connection_string(tmp_path):
 
 def test_github_models_token_still_on_by_default(tmp_path):
     assert "data.aws_secretsmanager_secret.github_token.arn" in _shared_service(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        dict(include_ecs=True),
+        dict(include_ecs=True, include_ssm=True),
+        dict(deployment_topology="shared_base_layer"),
+        dict(
+            deployment_topology="service_on_shared_layer",
+            include_ecs=True,
+            shared_state={"bucket": "b"},
+            service_db_name="billing",
+        ),
+    ],
+)
+def test_every_used_provider_is_pinned(kwargs, tmp_path):
+    # A random_* resource without a pinned hashicorp/random entry still plans
+    # (implicit provider lookup), but unpinned — the service_on_shared_layer
+    # topology used random_password with no required_providers entry.
+    generate_all(ProjectConfig(project_name=PROJECT, output_dir=str(tmp_path), **kwargs))
+    tf = "\n".join(p.read_text() for p in (tmp_path / "terraform").glob("*.tf"))
+    if re.search(r'resource "random_', tf):
+        assert 'source  = "hashicorp/random"' in tf

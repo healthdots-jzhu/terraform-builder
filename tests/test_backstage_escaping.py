@@ -22,7 +22,7 @@ from terraform_builder.generator.escaping import (
 )
 from terraform_builder.models import ProjectConfig
 
-VALUES = {"name": "billing-service", "namespace": "BillingService", "databaseName": "billing"}
+VALUES = {"name": "billing-service", "namespace": "BillingService", "databaseName": "billing", "port": 5104}
 
 _backstage_like = jinja2.Environment(
     variable_start_string="${{",
@@ -68,6 +68,7 @@ def test_rendered_backstage_output_equals_literal_output(case, tmp_path):
             project_name=VALUES["name"],
             backend_framework="dotnet",
             backend_app_path=f"src/{VALUES['namespace']}.Api",
+            ecs={"container_port": VALUES["port"]},
             output_dir=str(literal_dir),
             **literal_kwargs,
         )
@@ -79,6 +80,7 @@ def test_rendered_backstage_output_equals_literal_output(case, tmp_path):
             project_name="${{ values.name }}",
             backend_framework="dotnet",
             backend_app_path="src/${{ values.namespace }}.Api",
+            ecs={"container_port": "${{ values.port }}"},
             output_dir=str(token_dir),
             output_escaping="backstage",
             **token_kwargs,
@@ -129,3 +131,11 @@ class TestEscapeForBackstage:
     def test_unterminated_expression_raises(self):
         with pytest.raises(BackstageEscapingError):
             escape_for_backstage("${{ github.sha ")
+
+
+def test_container_port_rejects_non_token_strings():
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        ProjectConfig(project_name="demo", ecs={"container_port": "eighty"})
+    assert ProjectConfig(project_name="demo", ecs={"container_port": "8080"}).ecs.container_port == 8080

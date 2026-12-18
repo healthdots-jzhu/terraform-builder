@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from enum import Enum
-from typing import Optional
+from typing import Optional, Union
 
 import yaml
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class BackendFramework(str, Enum):
@@ -48,7 +48,10 @@ class EcsConfig(BaseModel):
     task_cpu: str = "256"
     task_memory: str = "512"
     desired_count: int = 1
-    container_port: int = 80
+    # An int, or — for Backstage skeletons (output_escaping: backstage) — a
+    # Backstage scaffolder token such as "${{ values.port }}", which is emitted
+    # bare wherever a number goes and becomes one when Backstage renders it.
+    container_port: Union[int, str] = 80
     health_check_path: str = "/api/v1/health"
     # Env var the database connection string is injected as. The default
     # binds to ConnectionStrings:Postgres in ASP.NET configuration; set it to
@@ -58,6 +61,22 @@ class EcsConfig(BaseModel):
     # which must already exist) as GitHubModels__ApiToken. Only apps that call
     # GitHub Models need it; Terraform plan fails if it's on and the secret is missing.
     include_github_models_token: bool = True
+
+    @field_validator("container_port")
+    @classmethod
+    def _port_int_or_backstage_token(cls, v):
+        if isinstance(v, str):
+            from terraform_builder.generator.escaping import BACKSTAGE_TOKEN
+
+            if v.strip().isdigit():
+                return int(v)
+            if not BACKSTAGE_TOKEN.fullmatch(v.strip()):
+                raise ValueError(
+                    "container_port must be an integer or a Backstage scaffolder "
+                    f"token like '${{{{ values.port }}}}', got {v!r}"
+                )
+            return v.strip()
+        return v
 
 
 class DnsConfig(BaseModel):

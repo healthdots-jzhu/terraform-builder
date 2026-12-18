@@ -305,8 +305,10 @@ Configuration is stored in a single `terraform-builder.yaml` file. The underlyin
 | `task_cpu`          | `256`            |
 | `task_memory`       | `512`            |
 | `desired_count`     | `1`              |
-| `container_port`    | `80`             |
+| `container_port`    | `80` (an int, or a Backstage token — see [Backstage skeletons](#using-the-output-as-a-backstage-skeleton)) |
 | `health_check_path` | `/api/v1/health` |
+| `connection_string_env_name` | `ConnectionStrings__Postgres` (env var the DB connection string is injected as) |
+| `include_github_models_token` | `true` (inject `GitHubModels__ApiToken`; plan fails unless `<project>-<env>-github-models-token` exists) |
 
 </details>
 
@@ -398,7 +400,7 @@ output/
 **Two real consumers of these topologies, if you're trying to trace where generated output ends up:**
 
 - [`healthdots-jzhu/platform-infrastructure`](https://github.com/healthdots-jzhu/platform-infrastructure) — the `shared_base_layer` output, committed as-is, plus the `ProjectConfig` that generated it (`terraform-builder.yaml` in that repo's root).
-- [`healthdots-jzhu/group-member-enrollment`](https://github.com/healthdots-jzhu/group-member-enrollment)'s `backstage-templates/dotnet-service/skeleton/` — the `service_on_shared_layer` output (`terraform/`, the numbered `.github/workflows/*.yml` files, and the service's `Dockerfile`), committed into a Backstage scaffolder template so every new service generated from it gets this Terraform/CI for free. Its `project_name`/`backend_app_path`/`service_db_name` are set to Backstage's own `${{ values.* }}` scaffolder tokens (plain strings as far as this tool is concerned) rather than a real service name — see that skeleton's `terraform-builder.yaml` for the exact config and its header comment for the regeneration steps, and this repo's `CLAUDE.md` for why those tokens are safe in `.tf` files but need care in the workflow templates (anywhere a `{% raw %}` span protects a real GitHub Actions expression).
+- [`healthdots-jzhu/group-member-enrollment`](https://github.com/healthdots-jzhu/group-member-enrollment)'s `backstage-templates/dotnet-service/skeleton/` — the `service_on_shared_layer` output (`terraform/` and the numbered `.github/workflows/*.yml` files), committed into a Backstage scaffolder template so every new service generated from it gets this Terraform/CI. It's generated with `output_escaping: backstage` and Backstage scaffolder tokens in place of the per-service values — see [Using the output as a Backstage skeleton](#using-the-output-as-a-backstage-skeleton), and that skeleton's `terraform-builder.yaml` for the exact config.
 
 ### Standalone
 
@@ -430,9 +432,15 @@ shared_state:
 service_db_name: billing
 ```
 
-A per-service project that reads the shared layer's outputs via a `terraform_remote_state` data source instead of creating its own VPC, Aurora cluster, KMS key or OIDC provider (`include_vpc`/`include_rds`/`include_kms` are forced off; `shared_state.bucket` and `service_db_name` are required — the model raises a `ValueError` immediately if either is missing, rather than failing later at `terraform plan`). It still creates everything that's genuinely this service's own: its ECS service and ALB, its IAM roles, its own Secrets Manager entry (`service_db_name` becomes this service's logical database inside the shared cluster), its own CloudWatch log group, and an `aws_security_group_rule` narrowing the shared Aurora security group to allow ingress specifically from this service's own ECS tasks (in addition to the base layer's broader subnet-CIDR rule).
+A per-service project that reads the shared layer's outputs via a `terraform_remote_state` data source instead of creating its own VPC, Aurora cluster, KMS key or OIDC provider (`include_vpc`/`include_rds`/`include_kms` are forced off; `shared_state.bucket` and `service_db_name` are required — the model raises a `ValueError` immediately if either is missing, rather than failing later at `terraform plan`). It still creates everything that's genuinely this service's own: its ECS service and ALB, its IAM roles, its own Secrets Manager entry (`service_db_name` becomes this service's logical database inside the shared cluster; the secret's `connection_string` key — Npgsql form for `dotnet`, a `postgresql://` URL otherwise — is what the container receives, as `ecs.connection_string_env_name`, and the execution role gets `kms:Decrypt` on the shared key to read it), its own CloudWatch log group, and an `aws_security_group_rule` narrowing the shared Aurora security group to allow ingress specifically from this service's own ECS tasks (in addition to the base layer's broader subnet-CIDR rule).
 
 **Known gap:** this topology generates the service's own database *credentials*, but does not run `CREATE DATABASE`/`CREATE ROLE` against the shared cluster — that cluster lives in private subnets, and GitHub-hosted runners (the default — see `ci_aws_oidc`) have no path to it. The application's own startup/migration step, which runs inside the VPC as an ECS task, is the intended place for that one-time bootstrap, using the generated service credentials plus the shared layer's `aurora_master_secret_arn` output. Automating this (e.g. a one-time ECS task, or a self-hosted runner with VPC access) is a reasonable follow-up, not yet built.
+
+### Using the output as a Backstage skeleton
+
+Set `output_escaping: backstage` when the generated files will be committed into a Backstage software template's skeleton, and put Backstage scaffolder tokens (`${{ values.name }}` and so on) in the config fields that vary per service (`project_name`, `backend_app_path`, `service_db_name`, `ecs.connection_string_env_name`, and `ecs.container_port`, which accepts a token in place of an int).
+
+Backstage's `fetch:template` renders every skeleton file with Nunjucks using `${{ }}` as its variable delimiter — the same shape as a GitHub Actions expression — so without escaping, every expression in the generated workflows is evaluated by Backstage: some fail the scaffold outright, the rest silently render empty. With escaping on, every GitHub Actions expression (and any stray `{%`/`{#`) is wrapped in a `{% raw %}` block, while the scaffolder tokens stay live, including one inside a GitHub Actions expression. Files without such syntax are left untouched, and the generated files are used as-is — no find/replace afterwards. `tests/test_backstage_escaping.py` checks that rendering the escaped output the way Backstage does gives byte-identical files to a generation with literal values.
 
 `ci_aws_oidc`'s `existing_oidc_provider_arn` variable is now optional on every topology: leave it empty and it looks the account's OIDC provider up by its well-known URL instead of requiring the ARN to be passed in by hand.
 

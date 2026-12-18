@@ -9,13 +9,14 @@ Interactive Python CLI wizard that generates production-ready Terraform scripts 
 - `terraform_builder/wizard/runner.py`: InquirerPy interactive prompt flow (7 sections).
 - `terraform_builder/wizard/validators.py`: CIDR, project name, and port validators.
 - `terraform_builder/generator/base.py`: Jinja2 environment setup, `render_template()`, `write_rendered()`.
+- `terraform_builder/generator/escaping.py`: `escape_for_backstage()`, applied by `render_template()` when `output_escaping: backstage`.
 - `terraform_builder/generator/engine.py`: `generate_all()` orchestrator.
 - `terraform_builder/generator/terraform_gen.py`: Renders 16 Terraform templates.
 - `terraform_builder/generator/workflow_gen.py`: Renders 7 GitHub Actions workflow templates.
 - `terraform_builder/generator/dockerfile_gen.py`: Renders framework-specific Dockerfiles (dotnet, nodejs, python, go).
 - `terraform_builder/generator/misc_gen.py`: Renders scaffolding (.gitignore, README, docker-compose, .env.example).
 - `terraform_builder/templates/`: 31 Jinja2 templates organized in `terraform/`, `workflows/`, `dockerfiles/`, `misc/`.
-- `tests/`: 67 pytest tests covering models, validators, template rendering, and integration.
+- `tests/`: pytest suite covering models, validators, template rendering, generated-YAML validity, workflow/Terraform name agreement, Backstage escaping, and integration.
 - `docs/`: Template authoring guide, deployment walkthrough, configuration reference.
 
 ## Tech Stack
@@ -64,8 +65,14 @@ VPC (always on), RDS PostgreSQL, ECS Fargate, ALB, ECR, Route53, KMS, Secrets Ma
 - Set via YAML config + `generate -c`, not yet wired into the interactive wizard (`wizard/runner.py`) — a reasonable next step, not done here to keep this change scoped.
 - Known gap: `service_on_shared_layer` does not run `CREATE DATABASE`/`CREATE ROLE` against the shared cluster (no network path from GitHub-hosted runners into private subnets) — that's the application's own migration step's job. See README's "Deployment Topologies" section.
 - `ci_aws_oidc/main.tf.j2`'s `existing_oidc_provider_arn` is now optional on every topology — empty falls back to `data "aws_iam_openid_connect_provider"` looked up by URL.
-- Real consumers of the generated output, if tracing where it ends up: `healthdots-jzhu/platform-infrastructure` (shared_base_layer, committed as-is) and `healthdots-jzhu/group-member-enrollment`'s `backstage-templates/dotnet-service/skeleton/` (service_on_shared_layer, with `${{ values.* }}` Backstage tokens standing in for the per-service name — safe in `.tf` files since Jinja2/HCL use visually different delimiters, but see the workflow templates' `{% raw %}` handling before adding a new one of those spans).
+- Real consumers of the generated output, if tracing where it ends up: `healthdots-jzhu/platform-infrastructure` (shared_base_layer, committed as-is) and `healthdots-jzhu/group-member-enrollment`'s `backstage-templates/dotnet-service/skeleton/` (service_on_shared_layer with `output_escaping: backstage` and Backstage tokens as the per-service values; see "Backstage skeletons" below).
 - When touching `main.tf.j2`/`ecs.tf.j2`: topology-conditional resources rely on three `locals` blocks defining `vpc_id`/`public_subnet_ids`/`private_subnet_ids`, `kms_key_arn`, and (service_on_shared_layer only) the `aurora_*`/`oidc_provider_arn`/`shared_bucket_name` locals — exactly one branch per topology defines each one, so downstream code can reference `local.*` uniformly regardless of topology. Don't reintroduce a direct `aws_vpc.main.id`/`aws_subnet.*.id`/`aws_kms_key.main.arn` reference outside the block that creates that resource.
+
+## Backstage skeletons (`output_escaping: backstage`)
+- Backstage's `fetch:template` evaluates **every** `${{ }}` in a skeleton file, not just nested ones — so generated workflows need every GitHub Actions expression raw-wrapped. `escape_for_backstage()` does that after rendering; Backstage `values.*` tokens stay live, including inside a GHA expression.
+- Verify Backstage-facing changes by rendering, not by reasoning: `test_backstage_escaping.py` renders the escaped output with Backstage-style delimiters and requires byte-identical results to a literal-values generation. Don't replace that with a string-replace of the tokens — that check passed while the skeleton couldn't scaffold at all.
+- `ecs.container_port` accepts a Backstage token; emit numeric fields bare in templates (never quote them to "help" a token — inside `jsonencode` a quoted number stays a string).
+- Workflow and Terraform must agree on resource names (ECR repo, ECS cluster/service); `test_workflow_terraform_naming.py` evaluates both sides. Derive names in workflows from `vars.PROJECT_NAME`, not by splicing `config.project_name` into a GHA expression.
 
 ## High-Risk Areas
 - Circular imports: `generator.engine` ↔ generator modules — use `generator.base` for shared code.

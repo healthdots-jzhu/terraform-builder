@@ -93,6 +93,15 @@ resource "aws_iam_role_policy" "ecs_secrets_access" {
       Resource = [
         "arn:aws:secretsmanager:${var.aws_region}:${data.aws_caller_identity.current.account_id}:secret:${var.project_name}-*"
       ]
+{% if config.deployment_topology == 'service_on_shared_layer' %}
+    }, {
+      # service_db is encrypted with the shared layer's customer-managed KMS
+      # key; without Decrypt on it, ECS can't read the secret and the task
+      # never starts. (AWS-managed secret keys don't need this.)
+      Effect   = "Allow"
+      Action   = ["kms:Decrypt"]
+      Resource = [local.kms_key_arn]
+{% endif %}
     }]
   })
 }
@@ -262,12 +271,23 @@ resource "aws_secretsmanager_secret" "service_db" {
 resource "aws_secretsmanager_secret_version" "service_db" {
   secret_id = aws_secretsmanager_secret.service_db.id
   secret_string = jsonencode({
-    username = "${replace(var.project_name, "-", "_")}_app"
+    username = local.service_db_username
     password = random_password.service_db.result
     host     = local.aurora_cluster_endpoint
     port     = local.aurora_cluster_port
     dbname   = var.service_db_name
+    # What the container actually receives (ECS reads this one JSON key —
+    # see container_secrets below), in the form the app's driver expects.
+{% if config.backend_framework == 'dotnet' %}
+    connection_string = "Host=${local.aurora_cluster_endpoint};Port=${local.aurora_cluster_port};Database=${var.service_db_name};Username=${local.service_db_username};Password=${random_password.service_db.result}"
+{% else %}
+    connection_string = "postgresql://${local.service_db_username}:${random_password.service_db.result}@${local.aurora_cluster_endpoint}:${local.aurora_cluster_port}/${var.service_db_name}"
+{% endif %}
   })
+}
+
+locals {
+  service_db_username = "${replace(var.project_name, "-", "_")}_app"
 }
 {% endif %}
 
@@ -278,20 +298,16 @@ locals {
   container_secrets = [
 {% if config.deployment_topology == 'service_on_shared_layer' %}
     {
-      name      = "ConnectionStrings__Postgres"
-      valueFrom = aws_secretsmanager_secret.service_db.arn
+      name      = "{{ config.ecs.connection_string_env_name }}"
+      valueFrom = "${aws_secretsmanager_secret.service_db.arn}:connection_string::"
     },
-{% if config.include_secrets_manager %}
-    {
-      name      = "GitHubModels__ApiToken"
-      valueFrom = data.aws_secretsmanager_secret.github_token.arn
-    },
-{% endif %}
 {% elif config.include_secrets_manager %}
     {
-      name      = "ConnectionStrings__Postgres"
+      name      = "{{ config.ecs.connection_string_env_name }}"
       valueFrom = data.aws_secretsmanager_secret.postgres.arn
     },
+{% endif %}
+{% if config.include_secrets_manager and config.ecs.include_github_models_token %}
     {
       name      = "GitHubModels__ApiToken"
       valueFrom = data.aws_secretsmanager_secret.github_token.arn
@@ -307,9 +323,11 @@ data "aws_secretsmanager_secret" "postgres" {
 }
 {% endif %}
 
+{% if config.ecs.include_github_models_token %}
 data "aws_secretsmanager_secret" "github_token" {
   name = "${var.project_name}-${var.environment}-github-models-token"
 }
+{% endif %}
 {% endif %}
 
 resource "aws_ecs_task_definition" "app" {

@@ -101,3 +101,42 @@ def test_workflow_names_match_terraform(generated):
     assert _eval_gha(job["env"]["IMAGE_REPOSITORY"]) == _tf_name(tf, "aws_ecr_repository")
     assert _eval_gha(deploy_env["SERVICE_NAME"]) == _tf_name(tf, "aws_ecs_service")
     assert _eval_gha(deploy_env["CLUSTER_NAME"]) == _tf_name(tf, "aws_ecs_cluster")
+
+
+def _shared_service(tmp_path, **ecs):
+    cfg = ProjectConfig(
+        project_name=PROJECT,
+        environments=[ENV],
+        backend_framework="dotnet",
+        deployment_topology="service_on_shared_layer",
+        include_ecs=True,
+        shared_state={"bucket": "shared-state-bucket"},
+        service_db_name="billing",
+        ecs=ecs,
+        output_dir=str(tmp_path),
+    )
+    generate_all(cfg)
+    return (tmp_path / "terraform" / "ecs.tf").read_text()
+
+
+def test_shared_layer_service_gets_a_usable_connection_string(tmp_path):
+    ecs = _shared_service(
+        tmp_path,
+        connection_string_env_name="ConnectionStrings__BillingServiceDb",
+        include_github_models_token=False,
+    )
+    # The container gets one JSON key of the secret, under the name the app reads...
+    assert 'name      = "ConnectionStrings__BillingServiceDb"' in ecs
+    assert '"${aws_secretsmanager_secret.service_db.arn}:connection_string::"' in ecs
+    # ...that key is an Npgsql connection string, not the whole JSON blob...
+    assert 'connection_string = "Host=${local.aurora_cluster_endpoint};' in ecs
+    # ...the execution role can decrypt it with the shared CMK...
+    assert '"kms:Decrypt"' in ecs and "Resource = [local.kms_key_arn]" in ecs
+    # ...and the secrets block is actually attached to the container.
+    assert "secrets = local.container_secrets" in ecs
+    # Opting out of the GitHub Models token removes the lookup that would fail plan.
+    assert "github_token" not in ecs
+
+
+def test_github_models_token_still_on_by_default(tmp_path):
+    assert "data.aws_secretsmanager_secret.github_token.arn" in _shared_service(tmp_path)

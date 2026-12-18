@@ -50,6 +50,14 @@ class EcsConfig(BaseModel):
     desired_count: int = 1
     container_port: int = 80
     health_check_path: str = "/api/v1/health"
+    # Env var the database connection string is injected as. The default
+    # binds to ConnectionStrings:Postgres in ASP.NET configuration; set it to
+    # whatever name the app actually reads.
+    connection_string_env_name: str = "ConnectionStrings__Postgres"
+    # Inject a GitHub Models API token (secret "<project>-<env>-github-models-token",
+    # which must already exist) as GitHubModels__ApiToken. Only apps that call
+    # GitHub Models need it; Terraform plan fails if it's on and the secret is missing.
+    include_github_models_token: bool = True
 
 
 class DnsConfig(BaseModel):
@@ -235,6 +243,11 @@ class ProjectConfig(BaseModel):
             self.include_vpc = False
             self.include_rds = False
             self.include_kms = False
+            # The service's own DB credentials always live in a Secrets
+            # Manager secret (aws_secretsmanager_secret.service_db), so the
+            # task definition's secrets block and the execution role's read
+            # access to it must be generated too.
+            self.include_secrets_manager = True
 
         if self.include_ecs:
             self.include_ecr = True

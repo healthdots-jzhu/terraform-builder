@@ -36,10 +36,14 @@ jobs:
     env:
       AWS_REGION: {{ config.aws_region }}
       S3_BUCKET: {% raw %}${{ vars.S3_BUCKET_FRONTEND }}{% endraw %}
+
       ROLE_ARN: {% raw %}${{ secrets.AWS_ROLE_ARN }}{% endraw %}
+
 {% if config.include_cloudfront %}
       CLOUDFRONT_DISTRIBUTION_ID: {% raw %}${{ secrets.CLOUDFRONT_DISTRIBUTION_ID }}{% endraw %}
+
       CLOUDFRONT_DOMAIN: {% raw %}${{ secrets.CLOUDFRONT_DOMAIN }}{% endraw %}
+
 {% endif %}
 
     steps:
@@ -60,9 +64,13 @@ jobs:
       - name: Resolve CloudFront inputs
         env:
           CLOUDFRONT_DISTRIBUTION_ID_INPUT: {% raw %}${{ github.event.inputs.cloudfront_distribution_id }}{% endraw %}
+
           CLOUDFRONT_DISTRIBUTION_ID_SECRET: {% raw %}${{ secrets.CLOUDFRONT_DISTRIBUTION_ID }}{% endraw %}
+
           CLOUDFRONT_DOMAIN_INPUT: {% raw %}${{ github.event.inputs.cloudfront_domain }}{% endraw %}
+
           CLOUDFRONT_DOMAIN_SECRET: {% raw %}${{ secrets.CLOUDFRONT_DOMAIN }}{% endraw %}
+
         run: |
           if [ -n "${CLOUDFRONT_DISTRIBUTION_ID_INPUT}" ]; then
             echo "CLOUDFRONT_DISTRIBUTION_ID=${CLOUDFRONT_DISTRIBUTION_ID_INPUT}" >> $GITHUB_ENV
@@ -90,7 +98,9 @@ jobs:
       - name: Wait for backend build workflow to finish (if running)
         env:
           GITHUB_TOKEN: {% raw %}${{ secrets.GITHUB_TOKEN }}{% endraw %}
+
           GITHUB_REPOSITORY: {% raw %}${{ github.repository }}{% endraw %}
+
           TARGET_WORKFLOW_PATH: .github/workflows/2-backend-build-and-push.yml
         run: |
           set -euo pipefail
@@ -122,6 +132,7 @@ jobs:
         working-directory: {{ config.frontend_path }}
         env:
           DEPLOY_ENV: {% raw %}${{ env.DEPLOY_ENV }}{% endraw %}
+
         run: |
           touch .env.production
           python3 - <<'PY'
@@ -153,7 +164,9 @@ jobs:
         uses: aws-actions/configure-aws-credentials@v5.1.1
         with:
           role-to-assume: {% raw %}${{ env.ROLE_ARN }}{% endraw %}
+
           aws-region: {% raw %}${{ env.AWS_REGION }}{% endraw %}
+
           audience: sts.amazonaws.com
 
       - name: Validate S3_BUCKET is set

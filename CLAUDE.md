@@ -70,6 +70,7 @@ VPC (always on), RDS PostgreSQL, ECS Fargate, ALB, ECR, Route53, KMS, Secrets Ma
 - Circular imports: `generator.engine` ↔ generator modules — use `generator.base` for shared code.
 - Template attribute mismatches: `StrictUndefined` catches at render time.
 - Jinja2/GitHub Actions expression collision: missing `{% raw %}` causes empty values.
+- Jinja2 whitespace control (`trim_blocks=True`/`lstrip_blocks=True` in `generator/base.py`) silently eats the newline right after a block tag and the indentation right before one. A `{% raw %}...{% endraw %}` span ending a YAML line will merge that line into the next one (e.g. `env:` landing on the same line as the value above it) unless a blank buffer line follows it in the `.j2` source; a `{% raw %}` tag starting an indented line will lose that indentation unless written as `{%+ raw %}`. This bit several of the workflow templates (fixed; see `test_workflow_yaml_validity.py`) and is easy to reintroduce when adding a new `{% raw %}` span — after editing any workflow `.j2`, regenerate and `yaml.safe_load` the result, don't just eyeball the template source.
 - Dependency resolution runs in `model_validator(mode="after")` — YAML reflects resolved state.
 
 ## Agent Guardrails

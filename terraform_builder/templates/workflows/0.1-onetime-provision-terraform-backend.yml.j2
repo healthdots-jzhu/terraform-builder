@@ -33,6 +33,7 @@ jobs:
         uses: aws-actions/configure-aws-credentials@v5.1.1
         with:
           aws-region: {% raw %}${{ inputs.aws_region }}{% endraw %}
+
           role-to-assume: {% raw %}${{ secrets.AWS_ROLE_ARN }}{% endraw %}
 
       - name: Setup Terraform
@@ -52,6 +53,7 @@ jobs:
         working-directory: terraform/state-init
         env:
           AWS_REGION: {% raw %}${{ inputs.aws_region }}{% endraw %}
+
         run: |
           set -euo pipefail
           if [ -z "{% raw %}${{ inputs.bucket_name }}{% endraw %}" ] || [ -z "{% raw %}${{ inputs.table_name }}{% endraw %}" ]; then
@@ -95,6 +97,7 @@ jobs:
         working-directory: terraform/state-init
         env:
           AWS_REGION: {% raw %}${{ inputs.aws_region }}{% endraw %}
+
         run: |
           TF_VAR_aws_region='{% raw %}${{ inputs.aws_region }}{% endraw %}' \
           TF_VAR_bucket_name='{% raw %}${{ inputs.bucket_name }}{% endraw %}' \

@@ -49,7 +49,9 @@ jobs:
         uses: aws-actions/configure-aws-credentials@v5.1.1
         with:
           role-to-assume: {% raw %}${{ secrets.CI_AWS_ROLE_ARN }}{% endraw %}
+
           aws-region: {% raw %}${{ env.AWS_REGION }}{% endraw %}
+
           audience: sts.amazonaws.com
 
       - name: Setup Terraform

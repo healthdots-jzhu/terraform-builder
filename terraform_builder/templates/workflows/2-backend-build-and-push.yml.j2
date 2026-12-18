@@ -27,8 +27,10 @@ jobs:
     name: Build and push Docker image to ECR
     runs-on: ubuntu-latest
     environment: {% raw %}${{ github.event_name == 'workflow_dispatch' && github.event.inputs.environment || '{% endraw %}{{ config.environments[0] | default("beta") }}{% raw %}' }}{% endraw %}
+
     env:
       IMAGE_REPOSITORY: {% raw %}${{ format('{0}-{% endraw %}{{ config.project_name }}-api{% raw %}', github.event_name == 'workflow_dispatch' && github.event.inputs.environment || '{% endraw %}{{ config.environments[0] | default("beta") }}{% raw %}') }}{% endraw %}
+
     steps:
       - name: Checkout
         uses: actions/checkout@v6.0.2
@@ -37,13 +39,17 @@ jobs:
         uses: aws-actions/configure-aws-credentials@v5.1.1
         with:
           role-to-assume: {% raw %}${{ secrets.CI_AWS_ROLE_ARN }}{% endraw %}
+
           aws-region: {% raw %}${{ env.AWS_REGION }}{% endraw %}
+
           audience: sts.amazonaws.com
 
       - name: Wait for infra workflow to finish (if running)
         env:
           GITHUB_TOKEN: {% raw %}${{ secrets.GITHUB_TOKEN }}{% endraw %}
+
           GITHUB_REPOSITORY: {% raw %}${{ github.repository }}{% endraw %}
+
           TARGET_WORKFLOW_PATH: .github/workflows/1-deploy-infra.yml
         run: |
           set -euo pipefail
@@ -94,8 +100,8 @@ jobs:
           context: ./{{ config.backend_app_path }}
           push: true
           tags: |
-            {% raw %}${{ steps.ecr-login.outputs.registry }}/${{ env.IMAGE_REPOSITORY }}{% endraw %}:latest
-            {% raw %}${{ steps.ecr-login.outputs.registry }}/${{ env.IMAGE_REPOSITORY }}:${{ github.sha }}{% endraw %}
+            {%+ raw %}${{ steps.ecr-login.outputs.registry }}/${{ env.IMAGE_REPOSITORY }}{% endraw %}:latest
+            {%+ raw %}${{ steps.ecr-login.outputs.registry }}/${{ env.IMAGE_REPOSITORY }}:${{ github.sha }}{% endraw %}
 
 {% if config.include_ecs %}
       - name: Force ECS service deployment
@@ -107,6 +113,7 @@ jobs:
             --region "${AWS_REGION}"
         env:
           CLUSTER_NAME: {% raw %}${{ format('{0}-{1}-cluster', vars.PROJECT_NAME, env.ENVIRONMENT) }}{% endraw %}
+
           SERVICE_NAME: {% raw %}${{ format('{0}-{1}-{% endraw %}{{ config.project_name }}-app{% raw %}', vars.PROJECT_NAME, env.ENVIRONMENT) }}{% endraw %}
 
       - name: Wait for ECS service to stabilize
@@ -131,4 +138,5 @@ jobs:
           echo "Timed out waiting for ECS service"; exit 1
         env:
           AWS_REGION: {% raw %}${{ env.AWS_REGION }}{% endraw %}
+
 {% endif %}

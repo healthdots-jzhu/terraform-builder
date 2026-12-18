@@ -29,7 +29,7 @@ jobs:
     environment: {% raw %}${{ github.event_name == 'workflow_dispatch' && github.event.inputs.environment || '{% endraw %}{{ config.environments[0] | default("beta") }}{% raw %}' }}{% endraw %}
 
     env:
-      IMAGE_REPOSITORY: {% raw %}${{ format('{0}-{1}-api', github.event_name == 'workflow_dispatch' && github.event.inputs.environment || '{% endraw %}{{ config.environments[0] | default("beta") }}{% raw %}', github.event.repository.name) }}{% endraw %}
+      IMAGE_REPOSITORY: {% raw %}${{ format('{0}-{% endraw %}{{ config.project_name }}-api{% raw %}', github.event_name == 'workflow_dispatch' && github.event.inputs.environment || '{% endraw %}{{ config.environments[0] | default("beta") }}{% raw %}') }}{% endraw %}
 
     steps:
       - name: Checkout
@@ -114,13 +114,13 @@ jobs:
         env:
           CLUSTER_NAME: {% raw %}${{ format('{0}-{1}-cluster', vars.PROJECT_NAME, env.ENVIRONMENT) }}{% endraw %}
 
-          SERVICE_NAME: {% raw %}${{ format('{0}-{1}-{2}-app', vars.PROJECT_NAME, env.ENVIRONMENT, github.event.repository.name) }}{% endraw %}
+          SERVICE_NAME: {% raw %}${{ format('{0}-{1}-{% endraw %}{{ config.project_name }}-app{% raw %}', vars.PROJECT_NAME, env.ENVIRONMENT) }}{% endraw %}
 
       - name: Wait for ECS service to stabilize
         run: |
           set -euo pipefail
           CLUSTER_NAME="{% raw %}${{ format('{0}-{1}-cluster', vars.PROJECT_NAME, env.ENVIRONMENT) }}{% endraw %}"
-          SERVICE_NAME="{% raw %}${{ format('{0}-{1}-{2}-app', vars.PROJECT_NAME, env.ENVIRONMENT, github.event.repository.name) }}{% endraw %}"
+          SERVICE_NAME="{% raw %}${{ format('{0}-{1}-{% endraw %}{{ config.project_name }}-app{% raw %}', vars.PROJECT_NAME, env.ENVIRONMENT) }}{% endraw %}"
           MAX_WAIT=600; INTERVAL=10; waited=0
           while [ $waited -lt $MAX_WAIT ]; do
             service_info=$(aws ecs describe-services --cluster "${CLUSTER_NAME}" --services "${SERVICE_NAME}" --region "${AWS_REGION}" --query 'services[0]' --output json)

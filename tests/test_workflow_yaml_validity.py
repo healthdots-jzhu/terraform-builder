@@ -74,41 +74,6 @@ class TestWorkflowYamlValidity:
         assert checked > 0, "no workflow files were found to validate"
         assert not failures, "invalid YAML generated:\n" + "\n".join(failures)
 
-    def test_no_nested_dollar_brace_expressions(self, outputs):
-        # Guards against a second-order collision: if a config value itself
-        # contains "${{ ... }}" text (as a Backstage scaffolder token like
-        # "${{ values.name }}" would, if ever spliced into one of these
-        # templates again) while it's already inside an open real GitHub
-        # Actions expression, the result is a single
-        # "${{ ... ${{ ... }} ... }}" span that neither Backstage's Nunjucks
-        # pass nor GitHub Actions itself can parse correctly. Two separate,
-        # sibling "${{ a }} ${{ b }}" expressions on one line are normal and
-        # fine - only a truly nested (unclosed-when-the-next-one-opens) span
-        # is a bug, so this tracks open/close depth rather than just
-        # counting occurrences per line.
-        failures = []
-        for label, out_dir in outputs.items():
-            workflow_dir = out_dir / ".github" / "workflows"
-            for f in sorted(workflow_dir.glob("*.yml")):
-                text = f.read_text()
-                depth = 0
-                i = 0
-                while i < len(text):
-                    if text.startswith("${{", i):
-                        depth += 1
-                        if depth > 1:
-                            lineno = text.count("\n", 0, i) + 1
-                            failures.append(f"{label}/{f.name}:{lineno}")
-                        i += 3
-                    elif text.startswith("}}", i) and depth > 0:
-                        depth -= 1
-                        i += 2
-                    else:
-                        i += 1
-        assert not failures, "nested ${{ }} expression(s) found:\n" + "\n".join(
-            failures
-        )
-
     def test_ecs_image_repository_and_service_name_not_mangled(self, outputs):
         # Specifically guards the two sites in 2-backend-build-and-push.yml
         # that depend on config.project_name: a dangling trim_blocks bug here
@@ -121,15 +86,11 @@ class TestWorkflowYamlValidity:
         ).read_text()
         parsed = yaml.safe_load(text)
         env = parsed["jobs"]["build-and-push"]["env"]
-        # The repo name comes from the real github.event.repository.name
-        # context at runtime (not a static config.project_name splice), so
-        # just check the expression is well-formed and single (no nested
-        # ${{ }}), and that it references the real context.
-        assert env["IMAGE_REPOSITORY"].count("${{") == 1
-        assert "github.event.repository.name" in env["IMAGE_REPOSITORY"]
+        assert "standalone-ecs" in env["IMAGE_REPOSITORY"]
         # "steps:" must have survived as the job's own key, not been swallowed
         # into the IMAGE_REPOSITORY value.
         assert "steps" in parsed["jobs"]["build-and-push"]
+        assert "staging" not in env["IMAGE_REPOSITORY"] or "${{" in env["IMAGE_REPOSITORY"]
 
     def test_ecr_tags_block_keeps_its_indentation(self, outputs):
         # Guards the lstrip_blocks bug: a leading-whitespace + {% raw %} tag

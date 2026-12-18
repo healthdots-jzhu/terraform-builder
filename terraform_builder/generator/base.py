@@ -6,7 +6,8 @@ import pathlib
 
 import jinja2
 
-from terraform_builder.models import ProjectConfig
+from terraform_builder.generator.escaping import escape_for_backstage
+from terraform_builder.models import OutputEscaping, ProjectConfig
 
 TEMPLATES_DIR = pathlib.Path(__file__).resolve().parent.parent / "templates"
 
@@ -27,7 +28,10 @@ def render_template(template_subdir: str, template_name: str, config: ProjectCon
     """Render a single Jinja2 template and return the result string."""
     env = _create_jinja_env(template_subdir)
     tmpl = env.get_template(template_name)
-    return tmpl.render(config=config)
+    content = tmpl.render(config=config)
+    if config.output_escaping == OutputEscaping.BACKSTAGE:
+        content = escape_for_backstage(content, source=f"{template_subdir}/{template_name}")
+    return content
 
 
 def write_rendered(output_path: pathlib.Path, content: str) -> None:

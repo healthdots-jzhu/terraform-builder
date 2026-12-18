@@ -66,6 +66,21 @@ class SchedulerConfig(BaseModel):
     start_cron: str = "cron(0 14 ? * MON-FRI *)"
 
 
+class OutputEscaping(str, Enum):
+    """How generated files are escaped for whatever consumes them next.
+
+    NONE: files are final output, used as-is (the default).
+    BACKSTAGE: files are Backstage software-template skeleton files. Every
+        GitHub Actions ``${{ }}`` expression (and any stray ``{%``/``{#``) is
+        wrapped in ``{% raw %}`` so Backstage's ``fetch:template`` copies it
+        literally, while ``${{ values.* }}`` scaffolder tokens passed in through
+        config fields stay live. See generator/escaping.py.
+    """
+
+    NONE = "none"
+    BACKSTAGE = "backstage"
+
+
 class DeploymentTopology(str, Enum):
     """How this project's Terraform relates to a shared base layer.
 
@@ -175,6 +190,7 @@ class ProjectConfig(BaseModel):
 
     # Output
     output_dir: str = "."
+    output_escaping: OutputEscaping = OutputEscaping.NONE
 
     @model_validator(mode="after")
     def resolve_dependencies(self) -> "ProjectConfig":

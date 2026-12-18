@@ -395,6 +395,11 @@ output/
 
 `deployment_topology` (default `standalone`) decides what shape of Terraform gets generated. It's a model field, not yet a wizard question — set it in a YAML config and run `terraform-builder generate -c config.yaml`. Full working examples: [`examples/shared-base-layer.yaml`](examples/shared-base-layer.yaml) and [`examples/service-on-shared-layer.yaml`](examples/service-on-shared-layer.yaml).
 
+**Two real consumers of these topologies, if you're trying to trace where generated output ends up:**
+
+- [`healthdots-jzhu/platform-infrastructure`](https://github.com/healthdots-jzhu/platform-infrastructure) — the `shared_base_layer` output, committed as-is, plus the `ProjectConfig` that generated it (`terraform-builder.yaml` in that repo's root).
+- [`healthdots-jzhu/group-member-enrollment`](https://github.com/healthdots-jzhu/group-member-enrollment)'s `backstage-templates/dotnet-service/skeleton/` — the `service_on_shared_layer` output (`terraform/`, the numbered `.github/workflows/*.yml` files, and the service's `Dockerfile`), committed into a Backstage scaffolder template so every new service generated from it gets this Terraform/CI for free. Its `project_name`/`backend_app_path`/`service_db_name` are set to Backstage's own `${{ values.* }}` scaffolder tokens (plain strings as far as this tool is concerned) rather than a real service name — see that skeleton's `terraform-builder.yaml` for the exact config and its header comment for the regeneration steps, and this repo's `CLAUDE.md` for why those tokens are safe in `.tf` files but need care in the workflow templates (anywhere a `{% raw %}` span protects a real GitHub Actions expression).
+
 ### Standalone
 
 The original, unchanged behavior: this project creates its own VPC, its own RDS PostgreSQL instance, its own KMS key, and (if `include_ecs`) its own ECS/ALB. Nothing is shared with any other project. Good for a single service that doesn't need to coordinate with siblings.

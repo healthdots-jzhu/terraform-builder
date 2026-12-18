@@ -75,9 +75,10 @@ class TestWorkflowYamlValidity:
         assert not failures, "invalid YAML generated:\n" + "\n".join(failures)
 
     def test_ecs_image_repository_and_service_name_not_mangled(self, outputs):
-        # Specifically guards the two sites in 2-backend-build-and-push.yml
-        # that depend on config.project_name: a dangling trim_blocks bug here
-        # previously merged these lines with "steps:" / the next step entirely.
+        # Guards the IMAGE_REPOSITORY env block in 2-backend-build-and-push.yml:
+        # a dangling trim_blocks bug here previously merged these lines with
+        # "steps:" / the next step entirely. (Whether the names *match*
+        # Terraform is test_workflow_terraform_naming.py's job.)
         text = (
             outputs["standalone-ecs"]
             / ".github"
@@ -86,11 +87,10 @@ class TestWorkflowYamlValidity:
         ).read_text()
         parsed = yaml.safe_load(text)
         env = parsed["jobs"]["build-and-push"]["env"]
-        assert "standalone-ecs" in env["IMAGE_REPOSITORY"]
+        assert env["IMAGE_REPOSITORY"].startswith("${{ format(")
         # "steps:" must have survived as the job's own key, not been swallowed
         # into the IMAGE_REPOSITORY value.
         assert "steps" in parsed["jobs"]["build-and-push"]
-        assert "staging" not in env["IMAGE_REPOSITORY"] or "${{" in env["IMAGE_REPOSITORY"]
 
     def test_ecr_tags_block_keeps_its_indentation(self, outputs):
         # Guards the lstrip_blocks bug: a leading-whitespace + {% raw %} tag

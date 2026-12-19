@@ -21,6 +21,12 @@ _ALWAYS_WORKFLOWS = [
 # Workflows conditional on specific service flags
 _CONDITIONAL_WORKFLOWS = [
     # (template_name, condition_fn)
+    # Starts the db_bootstrap ECS task that creates the service's role and
+    # database on the shared Aurora cluster (see ecs.tf.j2).
+    (
+        "1.1-bootstrap-service-db.yml.j2",
+        lambda c: c.include_ecs and c.deployment_topology.value == "service_on_shared_layer",
+    ),
     ("2-backend-build-and-push.yml.j2", lambda c: c.include_ecs),
     ("3-frontend-deploy.yml.j2", lambda c: c.include_frontend),
     ("4-destroy-infra-keep-rds.yml.j2", lambda c: True),  # always useful

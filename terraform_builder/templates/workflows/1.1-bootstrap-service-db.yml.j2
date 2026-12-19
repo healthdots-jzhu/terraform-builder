@@ -1,0 +1,84 @@
+name: 1.1 Bootstrap Service Database
+
+# Creates (or re-syncs) this environment's database role and database on the
+# shared Aurora cluster. GitHub-hosted runners can't reach the cluster, so this
+# starts the one-off ECS task Terraform defines (aws_ecs_task_definition.db_bootstrap)
+# inside the VPC and waits for it. Run it once per environment after
+# 1-deploy-infra and before the first app deploy; it's safe to re-run (it also
+# resets the role's password to the one in this service's DB secret).
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Target environment'
+        required: true
+        default: '{{ config.environments[0] | default("beta") }}'
+        type: choice
+        options:
+{% for env in config.environments %}
+          - {{ env }}
+{% endfor %}
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  AWS_REGION: {{ config.aws_region }}
+
+jobs:
+  bootstrap:
+    name: Create database role and database
+    runs-on: ubuntu-latest
+    environment: {% raw %}${{ github.event.inputs.environment }}{% endraw %}
+
+    env:
+      ENVIRONMENT: {% raw %}${{ github.event.inputs.environment }}{% endraw %}
+
+      CLUSTER_NAME: {% raw %}${{ format('{0}-{1}-cluster', vars.PROJECT_NAME, github.event.inputs.environment) }}{% endraw %}
+
+      SERVICE_NAME: {% raw %}${{ format('{0}-{1}-app', vars.PROJECT_NAME, github.event.inputs.environment) }}{% endraw %}
+
+      TASK_FAMILY: {% raw %}${{ format('{0}-{1}-db-bootstrap', vars.PROJECT_NAME, github.event.inputs.environment) }}{% endraw %}
+
+    steps:
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v5.1.1
+        with:
+          role-to-assume: {% raw %}${{ secrets.CI_AWS_ROLE_ARN }}{% endraw %}
+
+          aws-region: {% raw %}${{ env.AWS_REGION }}{% endraw %}
+
+          audience: sts.amazonaws.com
+
+      - name: Run the bootstrap task in the app service's network
+        run: |
+          set -euo pipefail
+          # Same subnets and security group as the app service: that security
+          # group is the one the shared Aurora cluster accepts connections from.
+          NETCONF=$(aws ecs describe-services --cluster "$CLUSTER_NAME" --services "$SERVICE_NAME" \
+            --query 'services[0].networkConfiguration' --output json)
+          if [ -z "$NETCONF" ] || [ "$NETCONF" = "null" ]; then
+            echo "ECS service $SERVICE_NAME not found in $CLUSTER_NAME - run 1-deploy-infra first." >&2
+            exit 1
+          fi
+          TASK_ARN=$(aws ecs run-task --cluster "$CLUSTER_NAME" --task-definition "$TASK_FAMILY" \
+            --launch-type FARGATE --network-configuration "$NETCONF" \
+            --query 'tasks[0].taskArn' --output text)
+          echo "Started $TASK_ARN"
+          aws ecs wait tasks-stopped --cluster "$CLUSTER_NAME" --tasks "$TASK_ARN"
+          RESULT=$(aws ecs describe-tasks --cluster "$CLUSTER_NAME" --tasks "$TASK_ARN" \
+            --query 'tasks[0].{exit: containers[0].exitCode, reason: stoppedReason}' --output json)
+          echo "$RESULT"
+          TASK_ID="${TASK_ARN##*/}"
+          echo "Logs: CloudWatch log group /ecs/${PROJECT_NAME}-${ENVIRONMENT}, stream db-bootstrap/db-bootstrap/${TASK_ID}"
+          EXIT_CODE=$(echo "$RESULT" | jq -r '.exit')
+          if [ "$EXIT_CODE" != "0" ]; then
+            echo "Bootstrap task failed (exit code: $EXIT_CODE)." >&2
+            exit 1
+          fi
+          echo "Database role and database are ready for $ENVIRONMENT."
+        env:
+          PROJECT_NAME: {% raw %}${{ vars.PROJECT_NAME }}{% endraw %}
+

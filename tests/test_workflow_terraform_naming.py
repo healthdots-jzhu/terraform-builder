@@ -164,3 +164,38 @@ def test_every_used_provider_is_pinned(kwargs, tmp_path):
     tf = "\n".join(p.read_text() for p in (tmp_path / "terraform").glob("*.tf"))
     if re.search(r'resource "random_', tf):
         assert 'source  = "hashicorp/random"' in tf
+
+
+def test_db_bootstrap_workflow_names_match_terraform(tmp_path):
+    cfg = ProjectConfig(
+        project_name=PROJECT,
+        environments=[ENV],
+        deployment_topology="service_on_shared_layer",
+        include_ecs=True,
+        shared_state={"bucket": "b"},
+        service_db_name="billing",
+        output_dir=str(tmp_path),
+    )
+    generate_all(cfg)
+    tf = "\n".join(p.read_text() for p in (tmp_path / "terraform").glob("*.tf"))
+    wf = yaml.safe_load(
+        (tmp_path / ".github/workflows/1.1-bootstrap-service-db.yml").read_text()
+    )
+    env = wf["jobs"]["bootstrap"]["env"]
+    family = re.search(r'resource "aws_ecs_task_definition" "db_bootstrap" \{\s*\n\s*family\s*=\s*"([^"]+)"', tf)
+    assert _eval_gha(env["TASK_FAMILY"]) == _eval_hcl(family.group(1))
+    assert _eval_gha(env["SERVICE_NAME"]) == _tf_name(tf, "aws_ecs_service")
+    assert _eval_gha(env["CLUSTER_NAME"]) == _tf_name(tf, "aws_ecs_cluster")
+
+
+def test_db_bootstrap_only_for_shared_layer_services(tmp_path):
+    generate_all(ProjectConfig(project_name=PROJECT, include_ecs=True, output_dir=str(tmp_path)))
+    assert not (tmp_path / ".github/workflows/1.1-bootstrap-service-db.yml").exists()
+    assert "db_bootstrap" not in (tmp_path / "terraform/ecs.tf").read_text()
+
+
+def test_each_environment_gets_its_own_database_and_role(tmp_path):
+    ecs = _shared_service(tmp_path)
+    assert 'service_db_username = "${replace(var.project_name, "-", "_")}_${local.service_db_env}_app"' in ecs
+    assert 'service_db_database = "${var.service_db_name}_${local.service_db_env}"' in ecs
+    assert "Database=${local.service_db_database}" in ecs

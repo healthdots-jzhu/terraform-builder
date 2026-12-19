@@ -101,6 +101,13 @@ resource "aws_iam_role_policy" "ecs_secrets_access" {
       Effect   = "Allow"
       Action   = ["kms:Decrypt"]
       Resource = [local.kms_key_arn]
+    }, {
+      # The db_bootstrap task reads the shared cluster's RDS-managed master
+      # secret (encrypted with the AWS-managed Secrets Manager key, so no
+      # extra KMS grant). Only that task definition references it.
+      Effect   = "Allow"
+      Action   = ["secretsmanager:GetSecretValue"]
+      Resource = [local.aurora_master_secret_arn]
 {% endif %}
     }]
   })
@@ -245,17 +252,17 @@ resource "aws_security_group_rule" "aurora_from_this_service" {
 # ═══════════════════════════════════════════════════════════════════════
 # This service's database — a logical database inside the shared cluster
 # ═══════════════════════════════════════════════════════════════════════
-# Terraform does not reach into the shared Aurora cluster to run
-# `CREATE DATABASE`/`CREATE ROLE` here: the cluster sits in private subnets,
-# and this stack's CI runs on GitHub-hosted runners with no path to it (see
-# CLAUDE.md's "Shared base layer" section on the hosted-runner decision).
-# What this *does* do is generate and store this service's own credentials;
-# the application's own startup/migration step (which runs inside the VPC,
-# as an ECS task) is responsible for creating its database/schema the first
-# time it connects, using these credentials plus the shared cluster's master
-# secret (aurora_master_secret_arn, from the base layer's outputs) for that
-# one-time bootstrap. This is a known manual/scripted step, not yet
-# automated — see the generated README's TODOs.
+# Terraform can't run `CREATE ROLE`/`CREATE DATABASE` against the shared
+# Aurora cluster itself: GitHub-hosted runners have no network path to it.
+# So this stack generates the service's credentials, and defines a one-off
+# Fargate task (aws_ecs_task_definition.db_bootstrap, below) that runs psql
+# from inside the VPC with the shared cluster's master secret to create this
+# environment's role and database. Workflow 1.1-bootstrap-service-db runs it
+# (via ecs:RunTask, which needs no VPC access from the runner). It's
+# idempotent: re-running it re-syncs the role's password with the secret.
+#
+# Each environment gets its own role and database (<service_db_name>_<env>),
+# since every environment of a service shares the one shared cluster.
 resource "random_password" "service_db" {
   length  = 32
   special = false
@@ -275,19 +282,80 @@ resource "aws_secretsmanager_secret_version" "service_db" {
     password = random_password.service_db.result
     host     = local.aurora_cluster_endpoint
     port     = local.aurora_cluster_port
-    dbname   = var.service_db_name
+    dbname   = local.service_db_database
     # What the container actually receives (ECS reads this one JSON key —
     # see container_secrets below), in the form the app's driver expects.
 {% if config.backend_framework == 'dotnet' %}
-    connection_string = "Host=${local.aurora_cluster_endpoint};Port=${local.aurora_cluster_port};Database=${var.service_db_name};Username=${local.service_db_username};Password=${random_password.service_db.result}"
+    connection_string = "Host=${local.aurora_cluster_endpoint};Port=${local.aurora_cluster_port};Database=${local.service_db_database};Username=${local.service_db_username};Password=${random_password.service_db.result}"
 {% else %}
-    connection_string = "postgresql://${local.service_db_username}:${random_password.service_db.result}@${local.aurora_cluster_endpoint}:${local.aurora_cluster_port}/${var.service_db_name}"
+    connection_string = "postgresql://${local.service_db_username}:${random_password.service_db.result}@${local.aurora_cluster_endpoint}:${local.aurora_cluster_port}/${local.service_db_database}"
 {% endif %}
   })
 }
 
 locals {
-  service_db_username = "${replace(var.project_name, "-", "_")}_app"
+  service_db_env      = replace(var.environment, "-", "_")
+  service_db_username = "${replace(var.project_name, "-", "_")}_${local.service_db_env}_app"
+  service_db_database = "${var.service_db_name}_${local.service_db_env}"
+
+  # Run by the db_bootstrap task below. psql substitutes :'var' (quoted
+  # literal) before sending; format(%I/%L) quotes identifiers/literals, and
+  # \gexec runs each generated statement. GRANT ... TO CURRENT_USER lets the
+  # (non-superuser) Aurora master user hand the new database to the role.
+  db_bootstrap_sql = <<-SQL
+    SELECT format('CREATE ROLE %I LOGIN', :'svc_user') WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'svc_user') \gexec
+    SELECT format('ALTER ROLE %I WITH LOGIN PASSWORD %L', :'svc_user', :'svc_pass') \gexec
+    SELECT format('GRANT %I TO CURRENT_USER', :'svc_user') \gexec
+    SELECT format('CREATE DATABASE %I OWNER %I', :'svc_db', :'svc_user') WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = :'svc_db') \gexec
+    SELECT format('REVOKE ALL ON DATABASE %I FROM PUBLIC', :'svc_db') \gexec
+  SQL
+}
+
+# One-off task: create this environment's role and database (see the
+# comment at the top of this section). Started by workflow
+# 1.1-bootstrap-service-db, which reuses the app service's subnets and
+# security group — the one the Aurora ingress rule above allows.
+resource "aws_ecs_task_definition" "db_bootstrap" {
+  family                   = "${local.name_prefix}-db-bootstrap"
+  network_mode             = "awsvpc"
+  requires_compatibilities = ["FARGATE"]
+  cpu                      = 256
+  memory                   = 512
+  execution_role_arn       = aws_iam_role.ecs_task_execution.arn
+
+  container_definitions = jsonencode([{
+    name      = "db-bootstrap"
+    image     = "public.ecr.aws/docker/library/postgres:16-alpine"
+    essential = true
+    command = [
+      "sh", "-c",
+      "printf '%s\\n' \"$BOOTSTRAP_SQL\" | psql -v ON_ERROR_STOP=1 -v svc_user=\"$SERVICE_USER\" -v svc_pass=\"$SERVICE_PASSWORD\" -v svc_db=\"$SERVICE_DB\""
+    ]
+    environment = [
+      { name = "PGHOST", value = local.aurora_cluster_endpoint },
+      { name = "PGPORT", value = tostring(local.aurora_cluster_port) },
+      { name = "PGDATABASE", value = "postgres" },
+      { name = "PGSSLMODE", value = "require" },
+      { name = "SERVICE_USER", value = local.service_db_username },
+      { name = "SERVICE_DB", value = local.service_db_database },
+      { name = "BOOTSTRAP_SQL", value = local.db_bootstrap_sql },
+    ]
+    secrets = [
+      { name = "PGUSER", valueFrom = "${local.aurora_master_secret_arn}:username::" },
+      { name = "PGPASSWORD", valueFrom = "${local.aurora_master_secret_arn}:password::" },
+      { name = "SERVICE_PASSWORD", valueFrom = "${aws_secretsmanager_secret.service_db.arn}:password::" },
+    ]
+    logConfiguration = {
+      logDriver = "awslogs"
+      options = {
+        "awslogs-group"         = aws_cloudwatch_log_group.ecs.name
+        "awslogs-region"        = var.aws_region
+        "awslogs-stream-prefix" = "db-bootstrap"
+      }
+    }
+  }])
+
+  depends_on = [aws_secretsmanager_secret_version.service_db]
 }
 {% endif %}
 

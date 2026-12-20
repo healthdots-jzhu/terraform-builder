@@ -52,6 +52,7 @@ CASES = {
         include_ecs=True,
         shared_state={"bucket": "shared-state-bucket"},
         service_db_name="__DB__",
+        events={"publishes": True, "subscribes_to": ["platform.carrier.changed.v1"]},
     ),
 }
 

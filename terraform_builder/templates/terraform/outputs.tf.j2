@@ -43,6 +43,16 @@ output "aurora_master_secret_arn" {
 output "aurora_security_group_id" {
   value = local.aurora_security_group_id
 }
+{% if config.shared_layer.event_bus_name %}
+
+output "event_bus_name" {
+  value = aws_cloudwatch_event_bus.shared.name
+}
+
+output "event_bus_arn" {
+  value = aws_cloudwatch_event_bus.shared.arn
+}
+{% endif %}
 {% endif %}
 
 {% if config.include_ec2_bastion %}

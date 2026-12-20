@@ -436,6 +436,21 @@ A per-service project that reads the shared layer's outputs via a `terraform_rem
 
 **Creating the database:** Terraform can't run `CREATE ROLE`/`CREATE DATABASE` against the shared cluster — it lives in private subnets and GitHub-hosted runners have no path to it. Instead this topology defines a one-off Fargate task (`db_bootstrap`) that runs psql inside the VPC with the shared layer's master secret, and generates workflow **1.1 Bootstrap Service Database**, which starts it with `ecs:RunTask` in the app service's subnets and security group and waits for it. Run it once per environment after workflow 1 and before the first app deploy; re-running is safe and re-syncs the role's password with the secret. Each environment gets its own role and database (`<service_db_name>_<env>`), since all environments of a service share the one cluster.
 
+### Events (EventBridge + SQS)
+
+The shared layer can own the account's event bus: set `shared_layer.event_bus_name` (e.g. `healthdots-platform`) and it creates the bus and outputs `event_bus_name`/`event_bus_arn`.
+
+A `service_on_shared_layer` service then declares what it does with events:
+
+```yaml
+events:
+  publishes: true                       # task role may PutEvents to the shared bus
+  subscribes_to:                        # CloudEvents types this service consumes
+    - platform.carrier.changed.v1
+```
+
+Subscribing generates the service's own SQS queue and dead-letter queue (after 5 failed receives), an EventBridge rule on the shared bus selecting those types, a queue policy that only that rule can use, and receive permissions on the task role. The container gets `Messaging__Transport`, `Messaging__Aws__EventBusName`, `Messaging__Aws__Region` and (when subscribing) `Messaging__Aws__QueueName` — the settings group-member-enrollment's `libs/messaging` reads. Event types must look like `<domain>.<entity>.<event>.v<n>`.
+
 ### Using the output as a Backstage skeleton
 
 Set `output_escaping: backstage` when the generated files will be committed into a Backstage software template's skeleton, and put Backstage scaffolder tokens (`${{ values.name }}` and so on) in the config fields that vary per service (`project_name`, `backend_app_path`, `service_db_name`, `ecs.connection_string_env_name`, and `ecs.container_port`, which accepts a token in place of an int).

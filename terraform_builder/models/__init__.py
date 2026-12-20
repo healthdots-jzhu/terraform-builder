@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from enum import Enum
 from typing import Optional, Union
 
@@ -149,6 +150,44 @@ class SharedLayerConfig(BaseModel):
     (deployment_topology == shared_base_layer)."""
 
     shared_bucket_name: str = ""  # defaults to "{project_name}-shared" when empty
+    # Set to create the account's shared EventBridge bus (e.g.
+    # "healthdots-platform") and output its name/ARN for services to use.
+    # Empty = no bus (unchanged output).
+    event_bus_name: str = ""
+
+
+_EVENT_TYPE = re.compile(r"^[a-z0-9]+(\.[a-z0-9_-]+)+\.v[0-9]+$")
+
+
+class EventsConfig(BaseModel):
+    """A service_on_shared_layer service's use of the shared event bus.
+
+    publishes: the task role may PutEvents to the shared bus.
+    subscribes_to: CloudEvents types (e.g. "platform.carrier.changed.v1") this
+        service consumes. Non-empty generates its own SQS queue + dead-letter
+        queue, an EventBridge rule on the shared bus selecting those types,
+        and receive permissions. The container gets Messaging__* settings
+        for libs/messaging's AwsEventBridge transport either way."""
+
+    publishes: bool = False
+    subscribes_to: list[str] = Field(default_factory=list)
+
+    @field_validator("subscribes_to")
+    @classmethod
+    def _event_types_are_versioned_names(cls, v: list[str]) -> list[str]:
+        for t in v:
+            if not _EVENT_TYPE.fullmatch(t):
+                raise ValueError(
+                    f"event type {t!r} must look like '<domain>.<entity>.<event>.v<n>', "
+                    "e.g. 'platform.carrier.changed.v1'"
+                )
+        if len(set(v)) != len(v):
+            raise ValueError("subscribes_to lists an event type twice")
+        return v
+
+    @property
+    def enabled(self) -> bool:
+        return self.publishes or bool(self.subscribes_to)
 
 
 class SharedStateConfig(BaseModel):
@@ -213,6 +252,7 @@ class ProjectConfig(BaseModel):
     shared_layer: SharedLayerConfig = Field(default_factory=SharedLayerConfig)
     shared_state: SharedStateConfig = Field(default_factory=SharedStateConfig)
     service_db_name: str = ""  # logical database/schema in the shared Aurora cluster
+    events: EventsConfig = Field(default_factory=EventsConfig)  # service_on_shared_layer only
     # (service_on_shared_layer only)
 
     # Output
@@ -267,6 +307,16 @@ class ProjectConfig(BaseModel):
             # task definition's secrets block and the execution role's read
             # access to it must be generated too.
             self.include_secrets_manager = True
+
+        if self.events.enabled and not (
+            self.deployment_topology == DeploymentTopology.SERVICE_ON_SHARED_LAYER and self.include_ecs
+        ):
+            raise ValueError(
+                "events (publishes/subscribes_to) needs deployment_topology="
+                "service_on_shared_layer with include_ecs — the bus comes from the "
+                "shared base layer (shared_layer.event_bus_name) and the permissions "
+                "go on the ECS task role."
+            )
 
         if self.include_ecs:
             self.include_ecr = True
